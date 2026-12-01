@@ -197,6 +197,58 @@ class DescribeJobTest(unittest.TestCase):
     def test_a_mapping_that_is_not_a_list_is_dropped(self):
         self.assertEqual(describe_job(report(ams_mapping="0,1")).ams_mapping, [])
 
+    def test_mapping2_becomes_pairs_in_filament_order(self):
+        job = describe_job(
+            report(
+                ams_mapping=[0, -1, 16],
+                ams_mapping2=[
+                    {"ams_id": 0, "slot_id": 0},
+                    {"ams_id": 255, "slot_id": 255},
+                    {"ams_id": 128, "slot_id": 0},
+                ],
+            )
+        )
+        self.assertEqual(job.ams_mapping2, [(0, 0), (255, 255), (128, 0)])
+
+    def test_mapping2_ids_written_as_text_still_count(self):
+        job = describe_job(report(ams_mapping2=[{"ams_id": "1", "slot_id": "2"}]))
+        self.assertEqual(job.ams_mapping2, [(1, 2)])
+
+    def test_an_unusable_mapping2_entry_keeps_its_place(self):
+        # Dropping it would move every later filament onto its neighbour.
+        job = describe_job(
+            report(
+                ams_mapping2=[
+                    "left",
+                    {"ams_id": 0},
+                    {"ams_id": -1, "slot_id": 0},
+                    {"ams_id": 1, "slot_id": 3},
+                ]
+            )
+        )
+        self.assertEqual(job.ams_mapping2, [None, None, None, (1, 3)])
+
+    def test_a_boolean_is_not_an_id(self):
+        job = describe_job(report(ams_mapping2=[{"ams_id": True, "slot_id": 0}]))
+        self.assertEqual(job.ams_mapping2, [None])
+
+    def test_a_new_flat_mapping_alone_clears_the_old_mapping2(self):
+        # The previous job sent both lists, the next one only the flat list.
+        # Its filaments must not be charged to the previous job's slots.
+        first = merge_report({}, report(ams_mapping=[0, 16], ams_mapping2=[{"ams_id": 128, "slot_id": 0}]))
+        second = merge_report(first, report(ams_mapping=[5, 2]))
+        self.assertEqual(describe_job(second).ams_mapping2, [])
+        self.assertEqual(describe_job(second).ams_mapping, [5, 2])
+
+    def test_an_update_without_any_mapping_keeps_both(self):
+        first = merge_report({}, report(ams_mapping=[0], ams_mapping2=[{"ams_id": 0, "slot_id": 0}]))
+        later = merge_report(first, report(mc_percent=40))
+        self.assertEqual(describe_job(later).ams_mapping2, [(0, 0)])
+
+    def test_no_mapping2_is_an_empty_one(self):
+        self.assertEqual(describe_job(report(ams_mapping=[0])).ams_mapping2, [])
+        self.assertEqual(describe_job(report(ams_mapping2={"ams_id": 0})).ams_mapping2, [])
+
     def test_an_empty_subtask_id_counts_as_none(self):
         self.assertIsNone(describe_job(report(subtask_id="")).subtask_id)
 

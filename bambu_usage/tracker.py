@@ -291,6 +291,7 @@ class PrinterListener:
                 print_type=job.print_type,
                 metadata=metadata,
                 ams_mapping=job.ams_mapping,
+                ams_mapping2=job.ams_mapping2,
                 subtask_id=job.subtask_id,
                 started_at=at,
                 status=status,

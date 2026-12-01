@@ -14,7 +14,7 @@ See docs/01_Design.md in the repository for the full design.
 
 import logging
 
-__version__ = "1.0.2"
+__version__ = "1.1.0"
 
 _logger = logging.getLogger(__name__)
 

@@ -14,7 +14,7 @@ tools/check_architecture.py.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -47,6 +47,13 @@ PRINT_SECTION = "print"
 
 # subtask_id values that identify no job.
 NO_SUBTASK_VALUES = (None, "", "0", 0)
+
+# The second mapping newer firmware sends beside ams_mapping: one
+# {"ams_id", "slot_id"} per slicer filament instead of a global tray number.
+AMS_MAPPING = "ams_mapping"
+AMS_MAPPING2 = "ams_mapping2"
+MAPPING2_UNIT = "ams_id"
+MAPPING2_SLOT = "slot_id"
 
 # Where the AMS state sits inside a report, and what one tray calls its tag.
 AMS_SECTION = "ams"
@@ -111,6 +118,9 @@ class PrintJob:
     ams_mapping: list[Any]
     url: str | None
     remote_path: str | None
+    # (ams_id, slot_id) per slicer filament, None where an entry is unusable.
+    # Empty where the printer sends no ams_mapping2.
+    ams_mapping2: list[tuple[int, int] | None] = field(default_factory=list)
 
 
 def merge_report(previous: dict, update: dict) -> dict:
@@ -132,7 +142,27 @@ def merge_report(previous: dict, update: dict) -> dict:
         else:
             merged[key] = value
 
+    _drop_stale_mapping2(merged, update)
     return merged
+
+
+def _drop_stale_mapping2(merged: dict, update: dict) -> None:
+    """Forget an ams_mapping2 that the new ams_mapping no longer goes with.
+
+    The two lists describe one job together, and ams_mapping2 wins where both
+    exist. A job started by a sender that writes only ams_mapping would
+    otherwise be resolved against the previous job's ams_mapping2 still held
+    in the merged state, and charged to that job's slots.
+    """
+    section = update.get(PRINT_SECTION)
+    if not isinstance(section, dict):
+        return
+    if AMS_MAPPING in section and AMS_MAPPING2 not in section:
+        merged_section = merged.get(PRINT_SECTION)
+        if isinstance(merged_section, dict):
+            merged[PRINT_SECTION] = {
+                key: value for key, value in merged_section.items() if key != AMS_MAPPING2
+            }
 
 
 def gcode_state_of(state: dict) -> str | None:
@@ -320,7 +350,7 @@ def describe_job(state: dict) -> PrintJob:
     else:
         print_type = PRINT_TYPE_CLOUD if url else PRINT_TYPE_LOCAL
 
-    mapping = section.get("ams_mapping")
+    mapping = section.get(AMS_MAPPING)
     if not isinstance(mapping, list):
         mapping = []
 
@@ -331,7 +361,33 @@ def describe_job(state: dict) -> PrintJob:
         ams_mapping=mapping,
         url=str(url) if url else None,
         remote_path=str(remote_path) if remote_path else None,
+        ams_mapping2=_mapping_targets(section.get(AMS_MAPPING2)),
     )
+
+
+def _mapping_targets(value: Any) -> list[tuple[int, int] | None]:
+    """ams_mapping2 as (ams_id, slot_id) pairs, keeping each entry's position.
+
+    The position is the slicer filament, so an unusable entry becomes None in
+    its place instead of being dropped, which would shift every filament after
+    it onto its neighbour's slot.
+    """
+    if not isinstance(value, list):
+        return []
+    return [_mapping_target(entry) for entry in value]
+
+
+def _mapping_target(entry: Any) -> tuple[int, int] | None:
+    """One ams_mapping2 entry as a pair, or None if it is not a usable one."""
+    if not isinstance(entry, dict):
+        return None
+    if any(isinstance(entry.get(key), bool) for key in (MAPPING2_UNIT, MAPPING2_SLOT)):
+        return None
+    ams_id = _to_int(entry.get(MAPPING2_UNIT))
+    slot_id = _to_int(entry.get(MAPPING2_SLOT))
+    if ams_id is None or slot_id is None or ams_id < 0 or slot_id < 0:
+        return None
+    return ams_id, slot_id
 
 
 def progress_of(state: dict) -> int | None:

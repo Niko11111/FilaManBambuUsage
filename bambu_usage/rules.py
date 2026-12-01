@@ -18,7 +18,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:  # imported for annotations only
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Sequence
 
     from .threemf import FilamentInfo
 
@@ -34,9 +34,10 @@ TRAYS_PER_AMS = 4
 def slot_index(ams_id: int, tray_id: int) -> str:
     """The way FilaMan names one tray of one AMS.
 
-    The one place this format is written. Two callers build it from different
+    The one place this format is written. Its callers build it from different
     inputs and must not drift apart: tray_to_slot_index counts globally across
-    AMS units, while a report names the unit and the tray separately.
+    AMS units, while a report and mapped_slot_index name the unit and the tray
+    separately.
 
     >>> slot_index(1, 1)
     '1-1'
@@ -65,37 +66,76 @@ def tray_to_slot_index(tray: int) -> str:
     return slot_index(tray // TRAYS_PER_AMS, tray % TRAYS_PER_AMS)
 
 
+def mapped_slot_index(target: tuple[int, int] | None) -> str | None:
+    """The slot one ams_mapping2 entry names, or None where it names no AMS slot.
+
+    The entry carries the unit and the slot apart, so an AMS HT comes out as
+    "128-0", the way FilaMan's driver names it. The flat ams_mapping cannot say
+    that: it reports the same slot as 16, which the arithmetic of
+    tray_to_slot_index turns into a "4-0" that does not exist.
+
+    Unit 255 is not an AMS. An unused filament reports {255, 255}, and the
+    external holder sits under 255 too. Which slot_id the printer gives the left
+    and the right holder is not yet confirmed by a real report, so these are
+    left to the flat mapping, which is no worse than before.
+
+    >>> mapped_slot_index((128, 0))
+    '128-0'
+    >>> mapped_slot_index((255, 255)) is None
+    True
+    """
+    if target is None:
+        return None
+    ams_id, tray_id = target
+    if ams_id == EXTERNAL_SPOOL_AMS_ID:
+        return None
+    return slot_index(ams_id, tray_id)
+
+
 def resolve_slot_indexes(
     filaments: list[FilamentInfo],
     ams_mapping: list[Any],
+    ams_mapping2: Sequence[tuple[int, int] | None] = (),
 ) -> dict[int, str | None]:
     """Map every slicer filament to the slot it printed from.
 
-    ``ams_mapping`` is indexed from zero while the slicer numbers its filaments
+    Both mappings are indexed from zero while the slicer numbers its filaments
     from one. Containing that off-by-one is the whole job of this function; get
     it wrong and every spool of a multi colour print is charged to its neighbour.
 
-    A filament the mapping does not cover, or covers with something that is not
-    a tray number, resolves to None. The print then lands with an open
+    ``ams_mapping2`` wins where it names an AMS slot, because it names unit and
+    slot directly. Everything else falls back to the flat ``ams_mapping``, which
+    is all an older printer or firmware reports.
+
+    A filament neither mapping covers, or covers with something that is not a
+    tray number, resolves to None. The print then lands with an open
     assignment instead of a guessed one.
     """
     resolved: dict[int, str | None] = {}
 
     for filament in filaments:
         index = filament.filament_id - 1
-        if index < 0 or index >= len(ams_mapping):
+        if index < 0:
             resolved[filament.filament_id] = None
             continue
 
-        try:
-            tray = int(ams_mapping[index])
-        except (TypeError, ValueError):
-            resolved[filament.filament_id] = None
-            continue
-
-        resolved[filament.filament_id] = tray_to_slot_index(tray)
+        target = ams_mapping2[index] if index < len(ams_mapping2) else None
+        resolved[filament.filament_id] = (
+            mapped_slot_index(target) or _flat_slot_index(ams_mapping, index)
+        )
 
     return resolved
+
+
+def _flat_slot_index(ams_mapping: list[Any], index: int) -> str | None:
+    """The slot the flat ams_mapping gives at *index*, or None if it gives none."""
+    if index >= len(ams_mapping):
+        return None
+    try:
+        tray = int(ams_mapping[index])
+    except (TypeError, ValueError):
+        return None
+    return tray_to_slot_index(tray)
 
 
 def sum_grams_per_spool(rows: Iterable[tuple[int | None, float | None]]) -> dict[int, float]:

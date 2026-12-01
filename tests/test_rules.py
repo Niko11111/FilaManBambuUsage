@@ -18,6 +18,7 @@ from bambu_usage.rules import (
     EXTERNAL_SPOOL_AMS_ID,
     EXTERNAL_SPOOL_TRAY_ID,
     TRAYS_PER_AMS,
+    mapped_slot_index,
     resolve_slot_indexes,
     should_spend,
     slot_index,
@@ -101,6 +102,64 @@ class ResolveSlotIndexesTest(unittest.TestCase):
     def test_the_second_ams_unit(self):
         resolved = resolve_slot_indexes(self.filaments(1, 2), [4, 7])
         self.assertEqual(resolved, {1: "1-0", 2: "1-3"})
+
+
+# What an H2C with two AMS and an AMS HT reported for a print from AMS 1 and
+# the AMS HT (diagnostics of 2026-12-01). The flat mapping calls the AMS HT
+# slot 16, which arithmetic turns into a "4-0" that does not exist.
+H2C_FLAT_MAPPING = [0, -1, -1, -1, -1, -1, -1, -1, 16]
+H2C_MAPPING2 = [(0, 0)] + [(255, 255)] * 7 + [(128, 0)]
+
+
+class ResolveWithMapping2Test(unittest.TestCase):
+    """ams_mapping2 names unit and slot directly and wins where it can."""
+
+    def filaments(self, *ids):
+        return [FilamentInfo(filament_id=one_based) for one_based in ids]
+
+    def test_the_ams_ht_lands_on_its_own_slot(self):
+        resolved = resolve_slot_indexes(self.filaments(1, 9), H2C_FLAT_MAPPING, H2C_MAPPING2)
+        self.assertEqual(resolved, {1: "0-0", 9: "128-0"})
+
+    def test_an_ordinary_ams_slot_agrees_with_the_flat_mapping(self):
+        # The same H2C, a print from AMS 2 slot 1 (diagnostics of 2026-11-28).
+        resolved = resolve_slot_indexes(
+            self.filaments(2), [-1, 4, -1], [(255, 255), (1, 0), (255, 255)]
+        )
+        self.assertEqual(resolved, {2: "1-0"})
+
+    def test_without_mapping2_nothing_changes(self):
+        resolved = resolve_slot_indexes(self.filaments(1, 2), [4, 7], [])
+        self.assertEqual(resolved, {1: "1-0", 2: "1-3"})
+
+    def test_unit_255_falls_back_to_the_flat_mapping(self):
+        # The external holder: how its slot_id lines up with FilaMan's names is
+        # unconfirmed, so it resolves as it did before ams_mapping2 was read.
+        resolved = resolve_slot_indexes(self.filaments(1), [-1], [(255, 0)])
+        self.assertEqual(resolved[1], EXTERNAL_SLOT_INDEX)
+
+    def test_an_unusable_entry_falls_back_to_the_flat_mapping(self):
+        resolved = resolve_slot_indexes(self.filaments(1, 2), [1, 5], [None, (0, 2)])
+        self.assertEqual(resolved, {1: "0-1", 2: "0-2"})
+
+    def test_a_shorter_mapping2_leaves_the_rest_to_the_flat_one(self):
+        resolved = resolve_slot_indexes(self.filaments(1, 2), [1, 5], [(0, 2)])
+        self.assertEqual(resolved, {1: "0-2", 2: "1-1"})
+
+    def test_a_filament_neither_mapping_covers_stays_open(self):
+        resolved = resolve_slot_indexes(self.filaments(3), [0], [(0, 0)])
+        self.assertIsNone(resolved[3])
+
+
+class MappedSlotIndexTest(unittest.TestCase):
+    def test_an_ams_ht(self):
+        self.assertEqual(mapped_slot_index((128, 0)), "128-0")
+
+    def test_an_unused_filament_names_no_slot(self):
+        self.assertIsNone(mapped_slot_index((255, 255)))
+
+    def test_nothing_names_no_slot(self):
+        self.assertIsNone(mapped_slot_index(None))
 
 
 class SumGramsPerSpoolTest(unittest.TestCase):

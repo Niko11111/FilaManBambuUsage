@@ -247,10 +247,13 @@ every empty chamber would hang on whichever spool happens to carry it.
      bambu_usage_filament carrying the estimate
 
 5. Resolve slots, per slicer filament
-     global tray number from print.ams_mapping
+     print.ams_mapping2 where it names an AMS slot
+       slot_index = "<ams_id>-<slot_id>"      AMS HT: "128-0"
+     otherwise the global tray number from print.ams_mapping
        ams_id   = tray // 4
        tray_id  = tray %  4
        slot_index = "<ams_id>-<tray_id>"      external spool: "255-254"
+     (docs/03_Bambu_Data_Sources.md, "ams_mapping2, where the arithmetic breaks")
      find PrinterSlot through custom_fields["slot_index"]
      read PrinterSlotAssignment.spool_id
 

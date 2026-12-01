@@ -134,6 +134,28 @@ class BookingTest(unittest.IsolatedAsyncioTestCase):
             tray_tags=tray_tags,
         )
 
+    async def test_an_ams_ht_spool_is_found_through_mapping2(self):
+        # An H2C reports the AMS HT as 16 in the flat mapping, which would be
+        # read as slot "4-0". ams_mapping2 names it "128-0", as FilaMan does.
+        self.slots = {"0-0": 7, "128-0": 9}
+
+        async with self.sessions() as db:
+            print_id = await service.start_print(
+                db,
+                printer_id=1,
+                file_name="holder.3mf",
+                print_type="cloud",
+                metadata=self.two_filaments(),
+                ams_mapping=[0, 16],
+                ams_mapping2=[(0, 0), (128, 0)],
+                subtask_id="task-ht",
+                started_at=NOW,
+            )
+            rows = await store.list_filaments(db, print_id)
+
+        self.assertEqual([row.slot_index for row in rows], ["0-0", "128-0"])
+        self.assertEqual([row.spool_id for row in rows], [7, 9])
+
     async def test_a_starting_print_resolves_its_spools(self):
         self.slots = {"0-0": 7, "0-1": 8}
 

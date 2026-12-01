@@ -81,6 +81,7 @@ merged, because a single message is rarely complete. OpenSpoolMan keeps
 | `subtask_name` | job name | display |
 | `subtask_id` | job identifier | making a print unique |
 | `ams_mapping` | list, the global tray number per slicer filament | **the core of the mapping** |
+| `ams_mapping2` | list, `{ams_id, slot_id}` per slicer filament, newer firmware | wins over `ams_mapping` where it names an AMS slot |
 | `mc_percent` | progress in percent | display, later the abort proportion |
 | `layer_num`, `total_layer_num` | layer progress | stage 4 |
 | `ams.tray_tar` | target tray on a change, `254` external, `255` back into the AMS | stage 3 |
@@ -121,6 +122,42 @@ The constants `255` and `254` come from OpenSpoolMan's `config.py`
 (`EXTERNAL_SPOOL_AMS_ID`, `EXTERNAL_SPOOL_ID`, marked "don't change" there) and
 agree with what FilaMan's Bambu Lab driver checks for the external slot in
 `health()`.
+
+### ams_mapping2, where the arithmetic breaks
+
+`tray // 4` only holds for ordinary AMS units. Newer firmware sends a second
+list beside it, one entry per slicer filament, naming unit and slot apart. An
+H2C with two AMS and an AMS HT, printing from AMS 1 slot 1 and from the AMS HT
+(diagnostics of 2026-12-01):
+
+```
+"ams_mapping":  [0, -1, -1, -1, -1, -1, -1, -1, 16]
+"ams_mapping2": [{"ams_id": 0,   "slot_id": 0},
+                 {"ams_id": 255, "slot_id": 255},  ... seven of these ...
+                 {"ams_id": 128, "slot_id": 0}]
+```
+
+The flat list calls the AMS HT `16`, which `tray // 4` turns into `"4-0"`, a
+slot that does not exist. An X1C calls the same AMS HT slot `128`, which becomes
+`"32-0"`, just as wrong, so the flat number cannot even be corrected by a
+table. `ams_mapping2` says `128-0`, which is how FilaMan's
+Bambu Lab driver names the AMS HT (`slots.py`, `f"{ams_id}-{tray_id}"`, checked
+against driver 2.14.2). So `rules.resolve_slot_indexes` takes, per filament:
+
+| `ams_mapping2` entry | Result |
+|---|---|
+| `{ams_id, slot_id}` with `ams_id` other than 255 | `"<ams_id>-<slot_id>"` |
+| `ams_id` 255 | not an AMS slot, falls back to `ams_mapping`. `{255, 255}` is an unused filament, which the 3MF does not list, so it is never resolved. Any other `slot_id` under 255 is the external holder, and which one the left and right holder get is not confirmed by a real report yet |
+| missing, or not a usable pair | falls back to `ams_mapping` |
+
+The merged printer state keeps every field until a report overwrites it. A
+report that brings `ams_mapping` without `ams_mapping2` therefore clears the
+old `ams_mapping2` (`report.merge_report`), so a job from a sender that writes
+only the flat list is never resolved against the previous job's pairs.
+
+For an ordinary AMS both lists agree: the same H2C reported `ams_mapping`
+`[-1, 4, -1]` and `ams_mapping2` `{1, 0}` for filament 2, both `"1-0"`.
+Printers and firmware without `ams_mapping2` resolve exactly as before.
 
 ### Detecting the start of a print
 

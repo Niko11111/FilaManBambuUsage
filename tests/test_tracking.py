@@ -188,6 +188,24 @@ class TrackingTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn(f"#{print_id} ", overview)
         self.assertIsNone(missing)
 
+    async def test_an_ams_ht_slot_reaches_the_filament_rows(self):
+        # The listener has to hand ams_mapping2 on: the flat 16 alone would
+        # record filament 2 under a slot "4-0" that does not exist.
+        await supervisor.refresh_printers()
+        await self.report("IDLE")
+        await self.report(
+            "RUNNING",
+            ams_mapping=[0, 16],
+            ams_mapping2=[{"ams_id": 0, "slot_id": 0}, {"ams_id": 128, "slot_id": 0}],
+        )
+
+        async with self.sessions() as db:
+            rows = (await db.execute(
+                select(models.filament_table.c.slot_index).order_by(models.filament_table.c.filament_id)
+            )).scalars().all()
+
+        self.assertEqual(rows, ["0-0", "128-0"])
+
     async def test_a_report_the_snapshot_cannot_read_still_records_the_print(self):
         with mock.patch("bambu_usage.diagnostics.snapshot_of", side_effect=ValueError("odd")):
             with self.assertLogs("bambu_usage.tracker", level="ERROR"):

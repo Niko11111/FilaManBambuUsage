@@ -149,6 +149,20 @@ the printers only, no code taken.
 | `brtc://emmc/<name>` is a dispatch to internal storage, and the H2D keeps a copy in `/cache/` | `print_storage.py`, `REASON_INTERNAL_STORAGE`, `_PROBE_DIRECTORIES` |
 | A 3MF is looked for in `/` first, where A1 and P1 uploads land, then `/cache/` | `print_storage.py`, `_PROBE_DIRECTORIES`, `ftp_probe_paths()` |
 
+## 3c. Evidence from diagnostics reports and the Bambu Lab driver
+
+Facts the plugin's own diagnostics text brought back from a user's H2C (two AMS
+and an AMS HT, Bambu Studio, cloud mode, plugin 1.0.2) and from the X1C here,
+and how FilaMan's driver names the slots they point at.
+
+| Claim | Location |
+|---|---|
+| The flat `ams_mapping` reports the AMS HT slot as `16`, `ams_mapping2` as `{128, 0}` | diagnostics of 2026-12-01, print from AMS 1 slot 1 and the AMS HT |
+| Unused filaments read `-1` in `ams_mapping` and `{255, 255}` in `ams_mapping2` | diagnostics of 2026-11-28 and 2026-12-01 |
+| For an ordinary AMS both lists agree: `4` and `{1, 0}` | diagnostics of 2026-11-28 |
+| An X1C with an AMS HT reports the same slot as `128` in `ams_mapping`, an H2C as `16`; both report `{128, 0}` in `ams_mapping2`, and 1.1.0 booked the X1C print to `128-0` | diagnostics of 2026-12-01, X1C, plugin 1.1.0 |
+| The driver names an AMS slot `f"{ams_id}-{tray_id}"`, the AMS HT `128-0`, the external holders `255-254` and `255-255` | `Fire-Devils/filaman-bambulab-plugin`, `bambulab/slots.py`, version 2.14.2 |
+
 ## 4. Side finding on the SpoolmanScale documentation
 
 `SpoolmanScale/Notes/FilaMan_Integration_Status.md` (as of 2026-04-30) records

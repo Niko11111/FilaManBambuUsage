@@ -269,7 +269,8 @@ write.
 ```
 slice_info.config: filament id = 2, used_g = 41.2
         |
-        | ams_mapping[2 - 1]  ->  5          global tray number, 1-based to 0-based
+        | ams_mapping2[2 - 1] -> {1, 1}      where the printer sends it and it names an AMS
+        | ams_mapping[2 - 1]  ->  5          otherwise: global tray number, 1-based to 0-based
         v
 ams_id = 5 // 4 = 1 , tray_id = 5 % 4 = 1
         |

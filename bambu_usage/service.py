@@ -8,8 +8,9 @@ See docs/01_Design.md, section 4.
 The resolution chain, in full:
 
     slice_info.config filament id (1-based)
-      -> ams_mapping[id - 1]                 global tray number
-      -> ams_id = tray // 4, tray_id = tray % 4
+      -> ams_mapping2[id - 1]                {ams_id, slot_id}, where it names an AMS
+         or else ams_mapping[id - 1]         global tray number
+                 ams_id = tray // 4, tray_id = tray % 4
       -> slot_index "<ams_id>-<tray_id>"
       -> PrinterSlot.custom_fields["slot_index"]
       -> PrinterSlotAssignment.spool_id
@@ -50,7 +51,7 @@ from typing import TYPE_CHECKING, Any
 from . import rules
 
 if TYPE_CHECKING:  # imported for annotations only, keeps the module import-light
-    from collections.abc import Callable, Iterable
+    from collections.abc import Callable, Iterable, Sequence
 
     from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -92,6 +93,7 @@ async def start_print(
     status: str | None = None,
     tray_tags: dict[str, str] | None = None,
     start_report: dict[str, Any] | None = None,
+    ams_mapping2: Sequence[tuple[int, int] | None] = (),
 ) -> int:
     """Record a beginning print and return its id.
 
@@ -147,7 +149,9 @@ async def start_print(
     await store.add_filament_rows(
         db,
         print_id,
-        await _build_filament_rows(db, printer_id, metadata, ams_mapping, tray_tags or {}),
+        await _build_filament_rows(
+            db, printer_id, metadata, (ams_mapping, ams_mapping2), tray_tags or {}
+        ),
     )
     closed = await store.close_superseded_prints(db, printer_id, print_id, moment)
     if closed:
@@ -161,13 +165,18 @@ async def _build_filament_rows(
     db: AsyncSession,
     printer_id: int,
     metadata: PrintMetadata,
-    ams_mapping: list[Any],
+    mappings: tuple[list[Any], Sequence[tuple[int, int] | None]],
     tray_tags: dict[str, str],
 ) -> list[Any]:
-    """Turn the 3MF filaments into table rows, resolving the spool for each."""
+    """Turn the 3MF filaments into table rows, resolving the spool for each.
+
+    *mappings* is the printer's ams_mapping and ams_mapping2, as a pair so the
+    two travel together.
+    """
     from . import store
 
-    slots = rules.resolve_slot_indexes(metadata.filaments, ams_mapping)
+    ams_mapping, ams_mapping2 = mappings
+    slots = rules.resolve_slot_indexes(metadata.filaments, ams_mapping, ams_mapping2)
     rows = []
 
     for filament in metadata.filaments:

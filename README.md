@@ -19,11 +19,12 @@ is already set up in FilaMan.
 - **Reads the 3MF** off the printer over FTPS at print start: consumption per
   filament, the plate preview, and the **share of each filament used at every
   layer**, streamed out of the plate gcode
-- **Maps slicer slots to spools** through `ams_mapping` and FilaMan's own
-  `PrinterSlotAssignment`, and where there is no assignment, by the **RFID tag
-  of the tray**: the printer reports a uuid per tray, FilaMan keeps the same
-  value on the spool as `rfid_uid`. Anything that still cannot be resolved
-  stays open rather than guessed at
+- **Maps slicer slots to spools** through `ams_mapping2` (unit and slot, which
+  is what tells an AMS HT apart), `ams_mapping` where a printer sends only that,
+  and FilaMan's own `PrinterSlotAssignment`, and where there is no assignment,
+  by the **RFID tag of the tray**: the printer reports a uuid per tray, FilaMan
+  keeps the same value on the spool as `rfid_uid`. Anything that still cannot
+  be resolved stays open rather than guessed at
 - **Books through FilaMan's own `SpoolService`**, so the movement appears in the
   spool log like any other, with `source = bambu_usage`
 - **Deducts an aborted print at the share it actually reached**, taken from the
@@ -43,7 +44,7 @@ is already set up in FilaMan.
 
 ## Status
 
-**Version 1.0.2. It works, and it has booked a real print.**
+**Version 1.1.0. It works, and it has booked a real print.**
 
 ### Proven on hardware
 
@@ -66,8 +67,10 @@ is already set up in FilaMan.
 
 Written down plainly, because it is the second thing worth knowing:
 
-- **Only one printer model has ever run it: an X1C.** P1, A1 and H2D are
-  untouched.
+- **Two printer models have run it: an X1C here, and an H2C with two AMS and
+  an AMS HT at a user's**, whose diagnostics reports are what the AMS HT fix is
+  built on. P1, A1, H2D and H3C are untouched, and the external holder on the
+  H2 series still resolves the way it did before `ams_mapping2` was read.
 - **No spool change mid print**, as auto refill would cause. The code splits a
   filament row at the moment of the change and books both halves separately,
   and that path has only ever run in tests.
