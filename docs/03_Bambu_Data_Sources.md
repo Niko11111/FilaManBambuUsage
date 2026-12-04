@@ -84,6 +84,7 @@ merged, because a single message is rarely complete. OpenSpoolMan keeps
 | `ams_mapping2` | list, `{ams_id, slot_id}` per slicer filament, newer firmware | wins over `ams_mapping` where it names an AMS slot |
 | `mc_percent` | progress in percent | display, later the abort proportion |
 | `layer_num`, `total_layer_num` | layer progress | stage 4 |
+| `ams.tray_now` | tray feeding now, numbered like `ams_mapping`; `255` while loading, an X1C's AMS HT `128` | display of the active slot, kept per print in the diagnostics |
 | `ams.tray_tar` | target tray on a change, `254` external, `255` back into the AMS | stage 3 |
 | `stg_cur`, `mc_print_sub_stage` | stage in the sequence, `4` is a filament change | stage 3 |
 | `ams`, `vt_tray` | AMS slots and external spool | used by the Bambu Lab driver, not needed here |
@@ -137,10 +138,19 @@ H2C with two AMS and an AMS HT, printing from AMS 1 slot 1 and from the AMS HT
                  {"ams_id": 128, "slot_id": 0}]
 ```
 
-The flat list calls the AMS HT `16`, which `tray // 4` turns into `"4-0"`, a
-slot that does not exist. An X1C calls the same AMS HT slot `128`, which becomes
-`"32-0"`, just as wrong, so the flat number cannot even be corrected by a
-table. `ams_mapping2` says `128-0`, which is how FilaMan's
+The flat list calls the AMS HT `16`, which `tray // 4` turned into `"4-0"`, a
+slot that does not exist. An X1C calls the same AMS HT slot `128`, which became
+`"32-0"`, just as wrong. Both spellings have a rule behind them: the unit id
+itself, or counted on after the four-tray units 0 to 3, so unit 128 is 16, which
+is also how FilaMan's driver addresses the AMS HT (`slots.py`,
+`_ams_tray_bit_index`, `16 + ams_id - 128`). Since 1.1.1 `tray_to_slot_index`
+reads 128 to 135 and 16 to 23 as AMS HT units, which fixes the flat fallback and
+the active slot (`tray_now`, X1C print #30: `128`, shown as `"32-0"` before).
+The spelling is not tied to the model: the same H2C sent `16` on 2026-12-01 and
+`128` on 2026-12-02, both times with `{128, 0}` in `ams_mapping2`.
+Whether an H2C's `tray_now` uses 16 or 128 is not confirmed yet; the diagnostics
+text keeps each value it sees during a print under "trays seen" to find out.
+`ams_mapping2` says `128-0`, which is how FilaMan's
 Bambu Lab driver names the AMS HT (`slots.py`, `f"{ams_id}-{tray_id}"`, checked
 against driver 2.14.2). So `rules.resolve_slot_indexes` takes, per filament:
 

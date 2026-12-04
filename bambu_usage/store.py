@@ -127,6 +127,30 @@ def decode_start_report(value: str | None) -> dict[str, Any] | None:
     return report if isinstance(report, dict) else None
 
 
+async def read_start_report(db: AsyncSession, print_id: int) -> dict[str, Any] | None:
+    """The start report of one print, without loading the rest of its row."""
+    stored = await db.scalar(
+        select(prints_table.c.start_report).where(prints_table.c.id == print_id)
+    )
+    return decode_start_report(stored)
+
+
+async def add_to_start_report(db: AsyncSession, print_id: int, fields: dict[str, Any]) -> None:
+    """Add *fields* to the start report of a print, what a running print adds to it.
+
+    Into the same JSON rather than a column of its own: only the diagnostics text
+    reads it, and that is no reason for a schema change. A field already there
+    is replaced, so the caller merges a list with what read_start_report gave.
+    """
+    report = await read_start_report(db, print_id) or {}
+    report.update(fields)
+    await db.execute(
+        update(prints_table)
+        .where(prints_table.c.id == print_id)
+        .values(start_report=json.dumps(report))
+    )
+
+
 def decode_layer_shares(value: str | None) -> dict[int, list[float]]:
     """Read the stored curves back, keyed by filament id again.
 

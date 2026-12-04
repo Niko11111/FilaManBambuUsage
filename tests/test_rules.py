@@ -45,6 +45,22 @@ class TrayToSlotIndexTest(unittest.TestCase):
     def test_third_unit(self):
         self.assertEqual(tray_to_slot_index(11), "2-3")
 
+    def test_the_last_four_tray_unit(self):
+        # Tray 15 is the end of the fourth unit, the last number before the AMS HT.
+        self.assertEqual(tray_to_slot_index(15), "3-3")
+
+    def test_an_ams_ht_by_its_unit_id(self):
+        # An X1C reports the AMS HT as 128 in tray_now and in ams_mapping
+        # (print #29 and #30, 2026-12-01 and 12-02), once read as "32-0".
+        self.assertEqual(tray_to_slot_index(128), "128-0")
+        self.assertEqual(tray_to_slot_index(135), "135-0")
+
+    def test_an_ams_ht_counted_after_the_four_tray_units(self):
+        # An H2C reports the same AMS HT as 16 in ams_mapping (diagnostics of
+        # 2026-12-01), once read as "4-0".
+        self.assertEqual(tray_to_slot_index(16), "128-0")
+        self.assertEqual(tray_to_slot_index(23), "135-0")
+
     def test_negative_means_external_spool(self):
         # ams_mapping uses -1 for a filament that does not come from the AMS.
         self.assertEqual(tray_to_slot_index(-1), EXTERNAL_SLOT_INDEX)
@@ -106,7 +122,7 @@ class ResolveSlotIndexesTest(unittest.TestCase):
 
 # What an H2C with two AMS and an AMS HT reported for a print from AMS 1 and
 # the AMS HT (diagnostics of 2026-12-01). The flat mapping calls the AMS HT
-# slot 16, which arithmetic turns into a "4-0" that does not exist.
+# slot 16, ams_mapping2 names it (128, 0).
 H2C_FLAT_MAPPING = [0, -1, -1, -1, -1, -1, -1, -1, 16]
 H2C_MAPPING2 = [(0, 0)] + [(255, 255)] * 7 + [(128, 0)]
 

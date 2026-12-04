@@ -15,6 +15,7 @@ import unittest
 from bambu_usage.report import (
     EXTERNAL_AMS_ID,
     active_tray,
+    tray_now_of,
     EXTERNAL_TRAY_ID,
     PRINT_TYPE_CLOUD,
     PRINT_TYPE_LOCAL,
@@ -341,6 +342,12 @@ class ActiveTrayTest(unittest.TestCase):
         for state in ({}, {"print": {}}, {"print": {"ams": {}}}, {"print": {"ams": "x"}}):
             with self.subTest(state=state):
                 self.assertIsNone(active_tray(state))
+                self.assertIsNone(tray_now_of(state))
+
+    def test_the_raw_value_keeps_255(self):
+        # The diagnostics keep the number as it came, before anybody read it.
+        self.assertEqual(tray_now_of({"print": {"ams": {"tray_now": "255"}}}), 255)
+        self.assertEqual(tray_now_of({"print": {"ams": {"tray_now": "128"}}}), 128)
 
 
 class ErrorCodeTest(unittest.TestCase):

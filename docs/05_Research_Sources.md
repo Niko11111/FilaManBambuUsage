@@ -161,6 +161,10 @@ and how FilaMan's driver names the slots they point at.
 | Unused filaments read `-1` in `ams_mapping` and `{255, 255}` in `ams_mapping2` | diagnostics of 2026-11-28 and 2026-12-01 |
 | For an ordinary AMS both lists agree: `4` and `{1, 0}` | diagnostics of 2026-11-28 |
 | An X1C with an AMS HT reports the same slot as `128` in `ams_mapping`, an H2C as `16`; both report `{128, 0}` in `ams_mapping2`, and 1.1.0 booked the X1C print to `128-0` | diagnostics of 2026-12-01, X1C, plugin 1.1.0 |
+| The same H2C later reported the AMS HT as `128` in `ams_mapping`, not `16`, with `{128, 0}` in `ams_mapping2`, and lists two external holders `254` and `255` | diagnostics of 2026-12-02, plugin 1.1.0, FilaMan 3.2.0, print from AMS 1 slot 4 and the AMS HT |
+| An X1C reports `tray_now` `255` while loading and `128` while printing from the AMS HT | `/bambu-usage/status` read every 20 s during print #30, 2026-12-02 |
+| The driver addresses the AMS HT units 128 to 135 as bits `16 + ams_id - 128`, after the four-tray units' 0 to 15 | `bambulab/slots.py`, `_ams_tray_bit_index`, version 2.14.2 |
+| With `sync_spool_weight` (default off) and the RFID auto import on, the driver sets `remaining_weight_g` of a Bambu RFID spool to `tray_weight * remain / 100`, at most once a minute per tray, which overwrites a booking | `bambulab/spool_sync.py` (`_auto_import_rfid_spools`), `slots.py` (`_estimated_remaining_weight`), `plugin.json`, version 2.14.2 |
 | The driver names an AMS slot `f"{ams_id}-{tray_id}"`, the AMS HT `128-0`, the external holders `255-254` and `255-255` | `Fire-Devils/filaman-bambulab-plugin`, `bambulab/slots.py`, version 2.14.2 |
 
 ## 4. Side finding on the SpoolmanScale documentation

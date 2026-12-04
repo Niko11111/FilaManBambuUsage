@@ -48,6 +48,15 @@ MAX_NESTING = 3
 
 HTTP_SCHEMES = ("http", "https")
 
+# Each new tray_now the listener sees while a print runs, kept beside the start
+# report under this key. Reports that queue up behind the 3MF download are read
+# from the state they left behind, so a value that lasts only seconds can slip. The value at the start is taken while the filament is still loading
+# and says little. The ones while the print runs show which number a printer uses
+# for which slot: an X1C names its AMS HT 128, which nobody knew until it was
+# read live. A print draws from a handful of slots, so the list stays short.
+TRAYS_SEEN_KEY = "trays_seen"
+MAX_TRAYS_SEEN = 16
+
 # Labels are padded to this width, so the values line up in a monospace font.
 LABEL_WIDTH = 13
 TIME_FORMAT = "%Y-%m-%d %H:%M UTC"
@@ -128,6 +137,29 @@ def snapshot_of(state: dict) -> dict[str, Any]:
         kept["ams_units"] = _ams_units(ams.get("ams"))
     kept["external"] = _external_ids(section)
     return kept
+
+
+def trays_seen_in(report: dict[str, Any] | None) -> list[list[Any]]:
+    """The trays a stored start report already holds. [] where it holds none."""
+    entries = report.get(TRAYS_SEEN_KEY) if isinstance(report, dict) else None
+    if not isinstance(entries, list):
+        return []
+    return [entry for entry in entries if isinstance(entry, list) and len(entry) == 2]
+
+
+def with_tray_seen(
+    seen: list[list[Any]], tray: int | None, slot: str | None
+) -> list[list[Any]] | None:
+    """*seen* with *tray* and the slot it was read as. None if nothing is new.
+
+    Only the first time a number appears is kept, so a print that stays on one
+    slot writes once, not with every report.
+    """
+    if tray is None or len(seen) >= MAX_TRAYS_SEEN:
+        return None
+    if any(entry[0] == tray for entry in seen):
+        return None
+    return [*seen, [tray, slot]]
 
 
 def without_secrets(url: str) -> str:
@@ -268,6 +300,7 @@ def _print_lines(facts: PrintFacts, indent: str) -> list[str]:
         lines.append(_row(indent, "3MF from", snapshot.get("url") or "-"))
         for name in ("gcode_file", "ams_mapping", "ams_mapping2", "tray_now"):
             lines.append(_row(indent, name, _compact(snapshot.get(name))))
+        lines.append(_row(indent, "trays seen", _trays_seen(snapshot.get(TRAYS_SEEN_KEY))))
     for filament in facts.filaments:
         lines.append(_row(indent, f"Filament {filament.filament_id}", _filament(filament)))
     lines.append(_row(indent, "Error", facts.error or "none"))
@@ -304,6 +337,21 @@ def _filament(filament: FilamentFacts) -> str:
         f"{filament.material or '?'} {filament.color_hex or '?'} {grams}"
         f" -> slot {filament.slot_index or 'none'} -> spool {spool}{source}"
     )
+
+
+def _trays_seen(entries: Any) -> str:
+    """"255 -> 255-254, 128 -> 128-0", each tray_now with the slot it was read as.
+
+    "-" for a print from before 1.1.1, or one no report reached after its start.
+    """
+    if not isinstance(entries, list):
+        return "-"
+    described = [
+        f"{entry[0]} -> {entry[1] or 'none'}"
+        for entry in entries
+        if isinstance(entry, list) and len(entry) == 2
+    ]
+    return ", ".join(described) or "-"
 
 
 def _printer(facts: PrintFacts) -> str:

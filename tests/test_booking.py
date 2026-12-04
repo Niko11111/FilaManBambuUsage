@@ -135,8 +135,8 @@ class BookingTest(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_an_ams_ht_spool_is_found_through_mapping2(self):
-        # An H2C reports the AMS HT as 16 in the flat mapping, which would be
-        # read as slot "4-0". ams_mapping2 names it "128-0", as FilaMan does.
+        # ams_mapping2 names the AMS HT "128-0", as FilaMan does. The flat
+        # mapping is left without it here, so only ams_mapping2 can find it.
         self.slots = {"0-0": 7, "128-0": 9}
 
         async with self.sessions() as db:
@@ -146,7 +146,7 @@ class BookingTest(unittest.IsolatedAsyncioTestCase):
                 file_name="holder.3mf",
                 print_type="cloud",
                 metadata=self.two_filaments(),
-                ams_mapping=[0, 16],
+                ams_mapping=[0, -1],
                 ams_mapping2=[(0, 0), (128, 0)],
                 subtask_id="task-ht",
                 started_at=NOW,

@@ -30,7 +30,7 @@ if HAS_TEST_DEPENDENCIES:
     from sqlalchemy import Boolean, Column, MetaData, String, Table, select
     from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-    from bambu_usage import models, settings, views
+    from bambu_usage import models, settings, store, views
     from bambu_usage.schemas import PluginSettings
 
     # The one FilaMan table the plugin reads here, reduced to the two columns
@@ -188,14 +188,62 @@ class TrackingTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn(f"#{print_id} ", overview)
         self.assertIsNone(missing)
 
+    async def test_each_tray_of_a_running_print_reaches_the_diagnostics(self):
+        # The X1C of print #30 (2026-12-02): 255 while loading, then 128 for
+        # the AMS HT. Repeats are kept once, the start report stays whole.
+        await supervisor.refresh_printers()
+        await self.report("IDLE")
+        await self.report("RUNNING", ams={"tray_now": "255"})
+        for tray in ("255", "128", "128"):
+            await self.report("RUNNING", ams={"tray_now": tray})
+        print_id = (await self.prints())[0].id
+
+        with mock.patch.object(filaman, "installed_versions", return_value=("2.7.0", "2.13.0")):
+            async with self.sessions() as db:
+                text = await views.print_diagnostics(db, print_id)
+
+        self.assertIn("trays seen   255 -> 255-254, 128 -> 128-0", text)
+        self.assertIn("tray_now     255\n", text)
+
+    async def test_a_restart_mid_print_keeps_the_trays_already_seen(self):
+        await supervisor.refresh_printers()
+        await self.report("IDLE")
+        await self.report("RUNNING", ams={"tray_now": "255"})
+        await self.report("RUNNING", ams={"tray_now": "255"})
+        await self.report("RUNNING", ams={"tray_now": "128"})
+        # What a restart leaves in memory: nothing.
+        self.owner.listeners[PRINTER_ID].trays_seen = []
+        await self.report("RUNNING", ams={"tray_now": "129"})
+        print_id = (await self.prints())[0].id
+
+        async with self.sessions() as db:
+            stored = await store.read_start_report(db, print_id)
+
+        self.assertEqual(
+            stored["trays_seen"], [[255, "255-254"], [128, "128-0"], [129, "129-0"]]
+        )
+
+    async def test_an_ams_ht_in_the_flat_mapping_alone_reaches_its_slot(self):
+        # An X1C without ams_mapping2 names the AMS HT 128 in the flat list.
+        await supervisor.refresh_printers()
+        await self.report("IDLE")
+        await self.report("RUNNING", ams_mapping=[0, 128])
+
+        async with self.sessions() as db:
+            rows = (await db.execute(
+                select(models.filament_table.c.slot_index).order_by(models.filament_table.c.filament_id)
+            )).scalars().all()
+
+        self.assertEqual(rows, ["0-0", "128-0"])
+
     async def test_an_ams_ht_slot_reaches_the_filament_rows(self):
-        # The listener has to hand ams_mapping2 on: the flat 16 alone would
-        # record filament 2 under a slot "4-0" that does not exist.
+        # The listener has to hand ams_mapping2 on. The flat mapping is left
+        # without the AMS HT here, so only ams_mapping2 can name its slot.
         await supervisor.refresh_printers()
         await self.report("IDLE")
         await self.report(
             "RUNNING",
-            ams_mapping=[0, 16],
+            ams_mapping=[0, -1],
             ams_mapping2=[{"ams_id": 0, "slot_id": 0}, {"ams_id": 128, "slot_id": 0}],
         )
 

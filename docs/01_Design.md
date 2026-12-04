@@ -570,8 +570,9 @@ it was kept. The page now offers it as text, in two places:
 
 - **Per print**, a button beside the delete button opens a window with the text
   about that print: where its 3MF came from, `gcode_file`, `ams_mapping`,
-  `ams_mapping2`, `tray_now`, and for each filament the chain from the 3MF to the
-  slot and the spool, with where the spool came from.
+  `ams_mapping2`, `tray_now`, every `tray_now` the running print reported with
+  the slot it was read as ("trays seen", since 1.1.1), and for each filament the
+  chain from the 3MF to the slot and the spool, with where the spool came from.
 - **For the whole plugin**, the card "Help and diagnostics" at the end of the
   page: the installed versions, every watched printer with its AMS units and
   last error, and the three latest prints.
@@ -588,6 +589,14 @@ the fields that explain a mapping and nothing that identifies or opens a printer
 no access code, no serial number, no address, and the query of a signed cloud
 URL is cut off, because the query is the key to the file. Every value is bounded,
 so a firmware that fills a field with something unexpected cannot grow a row.
+
+`tray_now` at the start is read while the filament is still loading and usually
+says `255`. So the listener also keeps each new value it sees while the print
+runs, up to 16, with the slot the plugin read it as (`diagnostics.with_tray_seen`,
+written by `store.add_to_start_report` only when a value is new, merged with what
+is stored so a restart mid-print loses nothing). A value that lasts only while
+reports queue behind the 3MF download can slip through. One report from a
+printer nobody here owns then shows which number it uses for which slot.
 The report goes with its print when the history is trimmed.
 
 **The text is built on the server** (`GET /bambu-usage/diagnostics` and

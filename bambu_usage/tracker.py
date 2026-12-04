@@ -59,6 +59,7 @@ from .report import (
     remaining_minutes_of,
     subtask_of,
     total_layers_of,
+    tray_now_of,
     tray_tags,
 )
 
@@ -111,6 +112,8 @@ class PrinterListener:
     state: dict = field(default_factory=dict)
     client: Any = None
     last_assignment_check: datetime | None = None
+    # Each tray_now the running print reported, see diagnostics.TRAYS_SEEN_KEY.
+    trays_seen: list[list[Any]] = field(default_factory=list)
     # Every report runs as its own task, and acting on one can take a minute
     # (the 3MF download). Without this, the end of a print cancelled within
     # seconds would overtake its own start and leave it "running" for good.
@@ -244,6 +247,7 @@ class PrinterListener:
             except Exception as exc:
                 logger.exception("printer %s: watching the assignment failed", self.printer_id)
                 self.last_error = str(exc)[:MAX_ERROR_LENGTH]
+            await self._note_tray()
             return
 
         try:
@@ -302,6 +306,7 @@ class PrinterListener:
         self.current_print_id = print_id
         self.current_file_name = job.file_name
         self.last_assignment_check = None
+        self.trays_seen = []
         logger.info(
             "printer %s: print %s started, %s, %d filaments",
             self.printer_id,
@@ -326,6 +331,46 @@ class PrinterListener:
         except Exception:
             logger.exception("printer %s: keeping the start report failed", self.printer_id)
             return None
+
+    async def _note_tray(self) -> None:
+        """Keep each new tray_now of the running print for the diagnostics text.
+
+        Broad for the same reason as _start_report: this only ever answers a
+        question later, so it must never cost the print or the booking.
+        """
+        if self.current_print_id is None or gcode_state_of(self.state) not in ACTIVE_STATES:
+            return
+        from . import diagnostics
+
+        tray, slot = tray_now_of(self.state), self._active_slot_index()
+        noted = diagnostics.with_tray_seen(self.trays_seen, tray, slot)
+        if noted is None:
+            return
+        # Marked before the write, so a write that keeps failing is tried once
+        # per value and not again with every report behind the lock.
+        self.trays_seen = noted
+        try:
+            await self._store_tray_seen(tray, slot)
+        except Exception:
+            logger.exception("printer %s: keeping the tray in use failed", self.printer_id)
+
+    async def _store_tray_seen(self, tray: int | None, slot: str | None) -> None:
+        """Add one tray to what the database holds for the running print.
+
+        Merged with the stored list rather than replaced by the one in memory:
+        after a restart in the middle of a print, memory starts empty again.
+        """
+        from . import diagnostics, store
+
+        async with self.sessions() as db:
+            stored = await store.read_start_report(db, self.current_print_id)
+            seen = diagnostics.with_tray_seen(diagnostics.trays_seen_in(stored), tray, slot)
+            if seen is None:
+                return
+            await store.add_to_start_report(
+                db, self.current_print_id, {diagnostics.TRAYS_SEEN_KEY: seen}
+            )
+            await db.commit()
 
     def _active_slot_index(self) -> str | None:
         """Which slot the printer is drawing from, named the way FilaMan does.

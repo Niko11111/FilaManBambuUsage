@@ -44,7 +44,7 @@ is already set up in FilaMan.
 
 ## Status
 
-**Version 1.1.0. It works, and it has booked a real print.**
+**Version 1.1.1. It works, and it has booked a real print.**
 
 ### Proven on hardware
 
@@ -153,6 +153,13 @@ If Bambuddy also books its usage into FilaMan, through the Bambuddy plugin or
 the Spoolman API, every print is deducted twice. A printer that FilaMan knows
 only through the Bambuddy driver is not tracked by this plugin at all, since it
 only follows printers with `driver_key == "bambulab"`.
+
+**Leave "Synchronize Estimated Spool Weight" off in the Bambu Lab driver.** The
+option is off by default. Switched on together with the automatic RFID import, it
+sets the remaining weight of every Bambu RFID spool from the AMS's remaining
+percentage, up to once a minute while the printer reports. The weight then drops
+during the print, and after it the driver overwrites what this plugin booked with
+its own estimate. Spools without a Bambu RFID tag are not touched by it.
 
 ## Building
 

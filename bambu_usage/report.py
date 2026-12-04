@@ -215,6 +215,23 @@ def detect_transition(previous: dict, current: dict) -> Transition | None:
     return None
 
 
+def tray_now_of(state: dict) -> int | None:
+    """tray_now as the printer sent it, 255 included. None where it says nothing.
+
+    active_tray reads a slot out of it; the diagnostics keep it as it came, so a
+    report shows the number before anybody interpreted it.
+    """
+    section = state.get(PRINT_SECTION, {})
+    if not isinstance(section, dict):
+        return None
+
+    ams = section.get(AMS_SECTION)
+    if not isinstance(ams, dict):
+        return None
+
+    return _to_int(ams.get(TRAY_NOW))
+
+
 def active_tray(state: dict) -> int | None:
     """The tray the printer is drawing from, as a global tray number.
 
@@ -225,15 +242,7 @@ def active_tray(state: dict) -> int | None:
     None where the printer says nothing, which is the normal state between
     prints and must not be mistaken for tray zero.
     """
-    section = state.get(PRINT_SECTION, {})
-    if not isinstance(section, dict):
-        return None
-
-    ams = section.get(AMS_SECTION)
-    if not isinstance(ams, dict):
-        return None
-
-    tray = _to_int(ams.get(TRAY_NOW))
+    tray = tray_now_of(state)
     if tray is None:
         return None
     return -1 if tray == EXTERNAL_TRAY_NOW else tray

@@ -14,6 +14,8 @@ from datetime import datetime, timezone
 from bambu_usage.diagnostics import (
     MAX_LIST_ITEMS,
     MAX_STRING_LENGTH,
+    MAX_TRAYS_SEEN,
+    TRAYS_SEEN_KEY,
     FilamentFacts,
     PrinterFacts,
     PrintFacts,
@@ -21,6 +23,8 @@ from bambu_usage.diagnostics import (
     format_overview,
     format_print,
     snapshot_of,
+    trays_seen_in,
+    with_tray_seen,
     without_secrets,
 )
 
@@ -116,6 +120,43 @@ def a_print(**overrides) -> PrintFacts:
     }
     values.update(overrides)
     return PrintFacts(**values)
+
+
+class TraysSeenTest(unittest.TestCase):
+    """Each tray_now of a running print, kept once, with the slot it was read as."""
+
+    def test_a_stored_list_is_read_back(self):
+        stored = {TRAYS_SEEN_KEY: [[255, "255-254"], "odd", [1]]}
+        self.assertEqual(trays_seen_in(stored), [[255, "255-254"]])
+
+    def test_a_report_without_a_list_holds_none(self):
+        for stored in (None, {}, {TRAYS_SEEN_KEY: "x"}):
+            self.assertEqual(trays_seen_in(stored), [])
+
+    def test_a_new_tray_is_added_with_its_slot(self):
+        self.assertEqual(
+            with_tray_seen([[255, "255-254"]], 128, "128-0"),
+            [[255, "255-254"], [128, "128-0"]],
+        )
+
+    def test_a_tray_already_seen_writes_nothing(self):
+        self.assertIsNone(with_tray_seen([[128, "128-0"]], 128, "128-0"))
+
+    def test_nothing_to_add_writes_nothing(self):
+        self.assertIsNone(with_tray_seen([], None, None))
+
+    def test_the_list_stays_bounded(self):
+        full = [[tray, None] for tray in range(MAX_TRAYS_SEEN)]
+        self.assertIsNone(with_tray_seen(full, 200, None))
+
+    def test_the_text_names_each_tray_and_its_slot(self):
+        snapshot = {**snapshot_of(CLOUD_REPORT), TRAYS_SEEN_KEY: [[255, "255-254"], [128, "128-0"]]}
+        text = format_print(VERSIONS, a_print(snapshot=snapshot), NOW)
+        self.assertIn("trays seen   255 -> 255-254, 128 -> 128-0", text)
+
+    def test_a_print_without_trays_seen_shows_a_dash(self):
+        text = format_print(VERSIONS, a_print(), NOW)
+        self.assertIn("trays seen   -", text)
 
 
 class PrintTextTest(unittest.TestCase):

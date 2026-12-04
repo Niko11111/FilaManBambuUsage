@@ -30,6 +30,17 @@ EXTERNAL_SPOOL_TRAY_ID = 254
 # Trays are numbered globally across AMS units, four trays per unit.
 TRAYS_PER_AMS = 4
 
+# The AMS HT units are 128 to 135, one tray each. A flat tray number names them
+# in two ways: as the unit id itself (an X1C, and an H2C on 2026-12-02, 128), or
+# counted on after the four-tray units 0 to 3, so unit 128 is 16 (the same H2C
+# on 2026-12-01). The second is also how FilaMan's Bambu Lab driver addresses
+# them (slots.py, _ams_tray_bit_index, driver 2.14.2). Both are read as the unit.
+AMS_HT_FIRST_ID = 128
+AMS_HT_UNIT_COUNT = 8
+AMS_HT_TRAY_ID = 0
+FOUR_TRAY_UNIT_COUNT = 4
+AMS_HT_FIRST_FLAT_TRAY = FOUR_TRAY_UNIT_COUNT * TRAYS_PER_AMS
+
 
 def slot_index(ams_id: int, tray_id: int) -> str:
     """The way FilaMan names one tray of one AMS.
@@ -52,7 +63,8 @@ def tray_to_slot_index(tray: int) -> str:
     """Translate a global Bambu tray number into FilaMan's slot_index.
 
     A negative tray number means the print does not use an AMS slot for this
-    filament, which is the external spool holder.
+    filament, which is the external spool holder. An AMS HT has a single tray
+    and is named by its unit, see AMS_HT_FIRST_ID.
 
     >>> tray_to_slot_index(5)
     '1-1'
@@ -60,19 +72,35 @@ def tray_to_slot_index(tray: int) -> str:
     '0-0'
     >>> tray_to_slot_index(-1)
     '255-254'
+    >>> tray_to_slot_index(128)
+    '128-0'
+    >>> tray_to_slot_index(16)
+    '128-0'
     """
     if tray < 0:
         return EXTERNAL_SLOT_INDEX
+    ams_ht_unit = _ams_ht_unit(tray)
+    if ams_ht_unit is not None:
+        return slot_index(ams_ht_unit, AMS_HT_TRAY_ID)
     return slot_index(tray // TRAYS_PER_AMS, tray % TRAYS_PER_AMS)
+
+
+def _ams_ht_unit(tray: int) -> int | None:
+    """The AMS HT unit a flat tray number names, or None for a four-tray unit."""
+    if AMS_HT_FIRST_ID <= tray < AMS_HT_FIRST_ID + AMS_HT_UNIT_COUNT:
+        return tray
+    if AMS_HT_FIRST_FLAT_TRAY <= tray < AMS_HT_FIRST_FLAT_TRAY + AMS_HT_UNIT_COUNT:
+        return AMS_HT_FIRST_ID + tray - AMS_HT_FIRST_FLAT_TRAY
+    return None
 
 
 def mapped_slot_index(target: tuple[int, int] | None) -> str | None:
     """The slot one ams_mapping2 entry names, or None where it names no AMS slot.
 
     The entry carries the unit and the slot apart, so an AMS HT comes out as
-    "128-0", the way FilaMan's driver names it. The flat ams_mapping cannot say
-    that: it reports the same slot as 16, which the arithmetic of
-    tray_to_slot_index turns into a "4-0" that does not exist.
+    "128-0", the way FilaMan's driver names it. The flat ams_mapping spells the
+    same slot 16 or 128 depending on the printer, and only tray_to_slot_index's
+    reading of those two ranges keeps it from becoming a slot that does not exist.
 
     Unit 255 is not an AMS. An unused filament reports {255, 255}, and the
     external holder sits under 255 too. Which slot_id the printer gives the left
