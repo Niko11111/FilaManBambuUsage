@@ -347,7 +347,7 @@ Each of these needs defined behaviour. Quietly doing nothing is not behaviour.
 | Plugin switched off in FilaMan | Treated like tracking switched off for every printer, within one refresh interval (60 s). Nothing is booked while it is off, and a running print stays open, see the two rows above and section 5. |
 | Two slicer filaments on the same spool | Sum the consumption and deduct **once**, not twice. |
 | Spool swapped while the print runs | The filament row is **split** where the change happened: the old spool keeps the share up to that point, the new one gets the rest. Nothing is split when the progress is unknown, and a slot that momentarily resolves to nothing is ignored, because a tray is briefly empty during a swap. See below. |
-| The AMS switches to a **different tray** by itself when a spool runs empty | **Not detected.** The spool in the original tray does not change, so the comparison sees nothing. It would need `ams.tray_now`, a field `03_Bambu_Data_Sources.md` does not establish yet. Known limit, to be picked up once it is proven on a real printer. |
+| The AMS switches to a **different tray** by itself when a spool runs empty (filament backup) | The row is **split** as for a swap, and its second part moves to the tray the printer now draws from, with the spool FilaMan has there. Recognised when `ams.tray_now` names an AMS tray none of the print's open rows uses while exactly one of them, one that had a spool, sits in a slot FilaMan's driver has since cleared, on two checks in a row; split where it was first seen. The external holder and tray numbers that name no tray (254, 255) never count. See 7.1. Seen on the X1C on 2026-12-15 (print #37, 0-2 to the AMS HT 128-0). |
 | Remaining weight would go negative | `record_consumption()` clamps at 0 itself. The plugin relies on that and does not do its own arithmetic. |
 | Duplicate MQTT message | A print is identified by `subtask_id`, or by file name plus start time. Rows already deducted carry a flag and are never deducted twice. |
 | A new print starts while an older one of the same printer is still open | The older one ended unseen (plugin off, FilaMan restarting, a job change overtaking its end). A printer runs one job at a time, so it is closed when the new one is recorded: a running one as `end_unseen` ("end not seen"), bookable by hand only, one that was never bookable keeps its status. |
@@ -371,6 +371,26 @@ and the display. A slicer filament that came off two spools genuinely is two
 entries, and the two new columns `from_fraction` and `to_fraction` say which part
 of the print each of them covers. Both empty means the whole print, which is the
 normal case and shows nothing extra on the page.
+
+**The printer's filament backup is the same case in another slot.** When a tray
+runs empty and the AMS backup carries the print on from another tray with the
+same filament, the original slot stays empty and the comparison above, which
+ignores an empty slot on purpose, sees nothing. `rules.refilled_row` decides it
+from what is already at hand: the printer draws from an AMS tray no open row of
+the print names, and exactly one open row that had a spool sits in an empty
+slot. A multicolour print changes trays all the time, but only among its own
+slots, so it never qualifies; a row that never had a spool cannot have run out;
+while a row has no slot at all, no slot can be called foreign; two rows run empty
+at once cannot be told apart. All of them are left alone.
+
+It rests on FilaMan's Bambu Lab driver clearing the assignment of a tray that
+ran out, as it did on the X1C on 2026-12-15. A spool kept assigned to an empty
+tray hides the backup, and the row is booked as before. The finding has to hold
+on two checks, 30 s apart and no more than 90 s, so a report caught in the
+middle of a change splits nothing, and the split lands where it was first seen.
+After a restart in between, it lands at the first sighting after the restart, a
+little late. The second row takes the new slot, and its spool, if FilaMan does
+not know one there yet, is picked up later like any late assignment.
 
 ## 8. User interface
 
@@ -470,7 +490,14 @@ the page ever asks of a human.
 names what the row costs, in grams and in metres, and beside every spool in the
 list stands "not enough left" or "cutting it close" where its remaining weight
 does not cover what is still to be laid down (the estimate minus what is already
-down, not the whole print). The same marker sits on the card beside the spool
+down, not the whole print). Where another slot of the printer holds a spool of
+the same material and colour, the card names it beside the warning ("backup in
+slot 128-0, 836 g"), because that is the spool the printer's filament backup
+would carry on with; slots the print's own rows still draw from are not offered,
+and a spool without material or colour matches nothing. If both together cover the rest, the warning softens to
+"not enough on its own"; whether the backup is switched on in the printer no
+report says, so it is never left out. A row a split has closed off carries no
+warning: that part of the print is over. The same marker sits on the card beside the spool
 name, because that is where somebody sees it without opening anything, and
 seeing it early is the entire point. On a finished print neither appears: a
 warning nobody can act on is noise. Everything that can be changed about one filament

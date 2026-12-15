@@ -514,7 +514,9 @@ async def split_filament_row(
     db: AsyncSession,
     filament_row_id: int,
     at_fraction: float,
-    new_spool_id: int,
+    new_spool_id: int | None,
+    *,
+    new_slot_index: str | None = None,
 ) -> bool:
     """Divide one filament row where the spool it draws from changed.
 
@@ -527,6 +529,11 @@ async def split_filament_row(
     already works per row: the booking, the summing per spool, the correction by
     hand and the display. A print that used two spools for one slicer filament
     genuinely is two entries.
+
+    The second row stays in the same slot, unless *new_slot_index* names the
+    one the printer moved on to (its filament backup, see
+    rules.refilled_row). Its spool may then still be unknown, and FilaMan's
+    assignment is picked up later as for any row without one.
 
     Returns whether anything was split. A row that was already booked, or whose
     span does not contain the moment, is left alone.
@@ -560,7 +567,7 @@ async def split_filament_row(
         [
             store.FilamentRow(
                 filament_id=int(row.filament_id),
-                slot_index=row.slot_index,
+                slot_index=row.slot_index if new_slot_index is None else new_slot_index,
                 spool_id=new_spool_id,
                 material=row.material,
                 color_hex=row.color_hex,

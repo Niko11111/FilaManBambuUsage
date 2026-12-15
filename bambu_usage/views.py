@@ -19,6 +19,7 @@ router, app, bambulabs_api or fastapi. Enforced by tools/check_architecture.py.
 
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
@@ -29,6 +30,8 @@ if TYPE_CHECKING:  # imported for annotations only
 
     from .diagnostics import PrintFacts, Versions
     from .schemas import PrinterStatus, PrintRecord
+
+logger = logging.getLogger(__name__)
 
 # How many of the latest prints the help card's text describes. Three cover a
 # question about "the last print" and the one before it, and stay short enough
@@ -142,6 +145,31 @@ async def _live_layers(db: AsyncSession) -> dict[int, int]:
     }
 
 
+async def _loaded_spools(db: AsyncSession, row: Any) -> dict[str, int]:
+    """The spools in the slots of a printer that is printing, for the page.
+
+    Asked only while a print runs, the one time the page looks for a backup
+    spool. It is a hint, so where FilaMan cannot say (a model or column moved, a
+    query failed) the page names none and the status of every printer still
+    arrives. The rows it was built from are plain result rows, which a rollback
+    leaves readable.
+    """
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from . import filaman
+
+    if row.current_print_id is None:
+        return {}
+    try:
+        return await filaman.loaded_spools(db, int(row.printer_id))
+    except (filaman.FilaManUnavailableError, AttributeError):
+        logger.warning("printer %s: FilaMan's slots are not readable", row.printer_id)
+    except SQLAlchemyError:
+        await db.rollback()
+        logger.exception("printer %s: reading FilaMan's slots failed", row.printer_id)
+    return {}
+
+
 def _used_so_far(row: Any, curves: dict[int, list[float]], layer: int | None) -> float | None:
     """What a running print has laid down of one filament by now.
 
@@ -180,6 +208,7 @@ async def get_printer_status(db: AsyncSession) -> list[PrinterStatus]:
 
     return [
         PrinterStatus(
+            loaded_spools=await _loaded_spools(db, row),
             printer_id=int(row.printer_id),
             printer_name=row.printer_name or "",
             connected=bool(row.connected),

@@ -254,6 +254,110 @@ class TrackingTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(rows, ["0-0", "128-0"])
 
+    async def report_at(self, at, **fields):
+        """Feed one running report at a moment of the test's choosing."""
+        listener = self.owner.listeners[PRINTER_ID]
+        await listener.handle_message({"print": {
+            "gcode_state": "RUNNING",
+            "subtask_id": "job-1",
+            "subtask_name": "job-1.3mf",
+            "ams_mapping": [0, 1],
+            **fields,
+        }}, received_at=at)
+
+    async def filament_rows(self):
+        async with self.sessions() as db:
+            return (await db.execute(
+                select(models.filament_table).order_by(models.filament_table.c.id)
+            )).all()
+
+    async def test_the_filament_backup_moves_the_rest_to_the_tray_it_took(self):
+        # Print #37 (2026-12-15) in short: slot 0-0 runs out at 40 per cent and
+        # the printer carries on from the AMS HT, where FilaMan knows spool 9.
+        await self.start_print()
+        start = datetime.now(timezone.utc)
+        await self.report_at(start, ams={"tray_now": "0"}, mc_percent=10)
+
+        with mock.patch.dict(SPOOL_BY_SLOT, {"0-0": None, "128-0": 9}):
+            await self.report_at(start + timedelta(seconds=40), ams={"tray_now": "128"}, mc_percent=40)
+            await self.report_at(start + timedelta(seconds=80), ams={"tray_now": "128"}, mc_percent=41)
+
+        first = [row for row in await self.filament_rows() if row.filament_id == 1]
+        self.assertEqual([row.slot_index for row in first], ["0-0", "128-0"])
+        self.assertEqual([row.spool_id for row in first], [7, 9])
+        # Split where the change was first seen, not where it was confirmed.
+        self.assertEqual([row.to_fraction for row in first], [0.4, None])
+        self.assertAlmostEqual(first[0].estimated_grams + first[1].estimated_grams, 10.0)
+
+    async def test_a_backup_tray_without_a_spool_still_takes_the_rest(self):
+        # The empty spool must stop being charged even where FilaMan knows no
+        # spool in the new slot yet; that one is assigned later or by hand.
+        await self.start_print()
+        start = datetime.now(timezone.utc)
+        await self.report_at(start, ams={"tray_now": "0"}, mc_percent=10)
+
+        with mock.patch.dict(SPOOL_BY_SLOT, {"0-0": None}):
+            await self.report_at(start + timedelta(seconds=40), ams={"tray_now": "128"}, mc_percent=40)
+            await self.report_at(start + timedelta(seconds=80), ams={"tray_now": "128"}, mc_percent=41)
+
+        first = [row for row in await self.filament_rows() if row.filament_id == 1]
+        self.assertEqual([row.slot_index for row in first], ["0-0", "128-0"])
+        self.assertEqual([row.spool_id for row in first], [7, None])
+
+    async def test_one_report_of_a_foreign_tray_splits_nothing(self):
+        # The slot stays empty throughout; only the tray goes back.
+        await self.start_print()
+        start = datetime.now(timezone.utc)
+        await self.report_at(start, ams={"tray_now": "0"}, mc_percent=10)
+
+        with mock.patch.dict(SPOOL_BY_SLOT, {"0-0": None, "128-0": 9}):
+            await self.report_at(start + timedelta(seconds=40), ams={"tray_now": "128"}, mc_percent=40)
+            await self.report_at(start + timedelta(seconds=80), ams={"tray_now": "0"}, mc_percent=41)
+            await self.report_at(start + timedelta(seconds=120), ams={"tray_now": "128"}, mc_percent=42)
+
+        self.assertEqual(len(await self.filament_rows()), 2)
+
+    async def test_a_sighting_long_ago_is_not_confirmed(self):
+        # A gap in the checks starts over, and the split lands at the sighting
+        # that was confirmed, not at the stale one.
+        await self.start_print()
+        start = datetime.now(timezone.utc)
+        await self.report_at(start, ams={"tray_now": "0"}, mc_percent=10)
+
+        with mock.patch.dict(SPOOL_BY_SLOT, {"0-0": None, "128-0": 9}):
+            await self.report_at(start + timedelta(seconds=40), ams={"tray_now": "128"}, mc_percent=40)
+            await self.report_at(start + timedelta(seconds=240), ams={"tray_now": "128"}, mc_percent=50)
+            self.assertEqual(len(await self.filament_rows()), 2)
+            await self.report_at(start + timedelta(seconds=280), ams={"tray_now": "128"}, mc_percent=51)
+
+        first = [row for row in await self.filament_rows() if row.filament_id == 1]
+        self.assertEqual([row.to_fraction for row in first], [0.5, None])
+
+    async def test_a_tray_number_that_names_no_tray_splits_nothing(self):
+        # 254 is no AMS tray; translated blindly it would be slot "63-2".
+        await self.start_print()
+        start = datetime.now(timezone.utc)
+        with mock.patch.dict(SPOOL_BY_SLOT, {"0-0": None}):
+            for step in range(3):
+                await self.report_at(
+                    start + timedelta(seconds=40 * step), ams={"tray_now": "254"}, mc_percent=10 + step
+                )
+
+        self.assertEqual(len(await self.filament_rows()), 2)
+
+    async def test_a_multicolour_print_changing_trays_splits_nothing(self):
+        # One of its slots reads empty meanwhile, so only the rule that the
+        # print's own slots are never foreign keeps it whole.
+        await self.start_print()
+        start = datetime.now(timezone.utc)
+        with mock.patch.dict(SPOOL_BY_SLOT, {"0-0": None}):
+            for step, tray in enumerate(("0", "1", "1", "1")):
+                await self.report_at(
+                    start + timedelta(seconds=40 * step), ams={"tray_now": tray}, mc_percent=10 + step
+                )
+
+        self.assertEqual(len(await self.filament_rows()), 2)
+
     async def test_a_report_the_snapshot_cannot_read_still_records_the_print(self):
         with mock.patch("bambu_usage.diagnostics.snapshot_of", side_effect=ValueError("odd")):
             with self.assertLogs("bambu_usage.tracker", level="ERROR"):

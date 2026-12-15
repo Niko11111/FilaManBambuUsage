@@ -13,7 +13,9 @@ from types import SimpleNamespace
 from bambu_usage.rules import (
     EXTERNAL_SLOT_INDEX,
     booking_factor,
+    is_ams_slot,
     print_cost,
+    refilled_row,
     share_at_layer,
     EXTERNAL_SPOOL_AMS_ID,
     EXTERNAL_SPOOL_TRAY_ID,
@@ -270,6 +272,63 @@ class SplitShareTest(unittest.TestCase):
         # That part of the print is over, and its row was closed off already.
         self.assertIsNone(split_share(0.4, None, 0.2))
         self.assertIsNone(split_share(0.0, 0.4, 0.6))
+
+
+
+class RefilledRowTest(unittest.TestCase):
+    """Telling the printer's filament backup from everything else."""
+
+    # The X1C of print #37 (2026-12-15): ABS-GF in 0-2 ran out, the printer
+    # carried on from the AMS HT, 128-0.
+    ROWS = [(39, "0-2", True)]
+
+    def test_an_empty_slot_and_a_tray_the_print_never_named(self):
+        self.assertEqual(refilled_row(self.ROWS, "128-0", {"0-2"}), 39)
+
+    def test_nothing_while_the_printer_still_draws_from_the_row(self):
+        self.assertIsNone(refilled_row(self.ROWS, "0-2", {"0-2"}))
+
+    def test_nothing_while_the_old_slot_still_holds_a_spool(self):
+        # A tray the print never named, but nothing ran out: not a backup.
+        self.assertIsNone(refilled_row(self.ROWS, "128-0", set()))
+
+    def test_a_multicolour_print_changing_among_its_own_slots(self):
+        rows = [(1, "0-0", True), (2, "0-1", True)]
+        self.assertIsNone(refilled_row(rows, "0-1", {"0-0"}))
+
+    def test_nothing_that_is_no_ams_tray_is_a_backup(self):
+        # 254 comes out as "63-2", 255 as the external holder.
+        for active in (EXTERNAL_SLOT_INDEX, tray_to_slot_index(254), None):
+            with self.subTest(active=active):
+                self.assertIsNone(refilled_row(self.ROWS, active, {"0-2"}))
+
+    def test_a_row_that_never_had_a_spool_has_not_run_out(self):
+        self.assertIsNone(refilled_row([(39, "0-2", False)], "128-0", {"0-2"}))
+
+    def test_a_row_without_a_slot_leaves_no_slot_foreign(self):
+        # The printer may well be drawing that row's tray.
+        rows = [(1, "0-0", True), (2, None, True)]
+        self.assertIsNone(refilled_row(rows, "1-0", {"0-0"}))
+
+    def test_two_rows_run_empty_at_once_are_not_guessed(self):
+        rows = [(1, "0-0", True), (2, "0-1", True)]
+        self.assertIsNone(refilled_row(rows, "128-0", {"0-0", "0-1"}))
+
+    def test_the_one_empty_row_among_several(self):
+        rows = [(1, "0-0", True), (2, "0-1", True)]
+        self.assertEqual(refilled_row(rows, "128-0", {"0-1"}), 2)
+
+
+class IsAmsSlotTest(unittest.TestCase):
+    def test_trays_of_the_four_units_and_the_ams_ht(self):
+        for slot in ("0-0", "3-3", "128-0", "135-0"):
+            with self.subTest(slot=slot):
+                self.assertTrue(is_ams_slot(slot))
+
+    def test_anything_else(self):
+        for slot in ("4-0", "0-4", "63-2", "128-1", "136-0", EXTERNAL_SLOT_INDEX, "x-1", ""):
+            with self.subTest(slot=slot):
+                self.assertFalse(is_ams_slot(slot))
 
 
 def usage(spool_id, estimated=None, spent=None):

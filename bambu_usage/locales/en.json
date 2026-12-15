@@ -73,7 +73,8 @@
     "durationHoursOnly": "{hours} h",
     "foundByTag": "found by RFID",
     "errorCode": "printer error {code}",
-    "assignedByHand": "assigned by hand"
+    "assignedByHand": "assigned by hand",
+    "backupIn": "backup in slot {slot}, {grams}"
   },
   "printType": {
     "cloud": "cloud print",
@@ -98,7 +99,8 @@
     "needsWithLength": "needs {grams} (~{metres} m)",
     "printed": "{grams} printed",
     "tooLittle": "not enough left",
-    "tight": "cutting it close"
+    "tight": "cutting it close",
+    "tooLittleAlone": "not enough on its own"
   },
   "printStatus": {
     "running": "running",

@@ -75,6 +75,9 @@ class PrinterStatus(BaseModel):
     remaining_minutes: int | None = None
     # Which slot the printer is drawing from right now.
     active_slot_index: str | None = None
+    # Which spool FilaMan has in which slot, by slot_index, so the page can name
+    # a spool the printer's filament backup would carry a print on with.
+    loaded_spools: dict[str, int] = {}
     last_error: str | None = None
     # When the listener last wrote this row. A row that stops being refreshed is
     # how a dead tracker becomes visible from the page.

@@ -813,7 +813,11 @@
 
       // Written out rather than assembled from the level, so every key stays
       // visible to the test that checks the page against the dictionaries.
-      var WARNING_KEYS = { tooLittle: 'picker.tooLittle', tight: 'picker.tight' };
+      var WARNING_KEYS = {
+        tooLittle: 'picker.tooLittle',
+        alone: 'picker.tooLittleAlone',
+        tight: 'picker.tight'
+      };
 
       // How a row came by its spool. FilaMan's own assignment says nothing,
       // being the normal case; the other two explain themselves.
@@ -1456,8 +1460,10 @@
 
         var list = el('div', 'filaments');
         var activeSlot = isRunning ? activeSlotIndex() : null;
+        var loaded = isRunning ? loadedSpools(record.printer_id) : {};
+        var busy = drawingSlots(record);
         record.filaments.forEach(function (usage) {
-          list.appendChild(filamentBlock(usage, isRunning, activeSlot));
+          list.appendChild(filamentBlock(usage, isRunning, activeSlot, loaded, busy));
         });
         body.appendChild(list);
 
@@ -1740,7 +1746,7 @@
         });
       }
 
-      function filamentBlock(usage, isRunning, activeSlot) {
+      function filamentBlock(usage, isRunning, activeSlot, loaded, busy) {
         var assigned = usage.spool_id !== null && usage.spool_id !== undefined;
         var block = el('div', assigned ? 'filament' : 'filament needs-spool');
 
@@ -1765,9 +1771,13 @@
 
         // Said here as well as in the picker, because this is where somebody
         // sees it without opening anything, and seeing it early is the point.
-        var spool = assigned ? spools.get(usage.spool_id) : null;
+        // A row a split has closed off is a part of the print that is over.
+        var spool = assigned && stillDrawing(usage) ? spools.get(usage.spool_id) : null;
         var level = spool ? spoolWarning(usage, spool.remaining, isRunning) : null;
+        var backups = level === 'tooLittle' ? backupSpools(usage, spool, loaded, busy) : [];
+        if (backups.length && coveredWith(usage, spool, backups)) level = 'alone';
         if (level) named.appendChild(warningBadge(level));
+        backups.forEach(function (entry) { named.appendChild(backupBadge(entry)); });
         text.appendChild(named);
 
         text.appendChild(el('div', 'filament-figures', filamentFigures(usage)));
@@ -1823,6 +1833,54 @@
 
         if (remaining < needed) return 'tooLittle';
         return remaining < needed * TIGHT_MARGIN ? 'tight' : null;
+      }
+
+      function stillDrawing(usage) {
+        return usage.to_fraction === null || usage.to_fraction === undefined;
+      }
+
+      function loadedSpools(printerId) {
+        // From the listener's status, like the active slot: which spool FilaMan
+        // has in which slot of the printer.
+        var printer = printers.find(function (entry) { return entry.printer_id === printerId; });
+        return (printer && printer.loaded_spools) || {};
+      }
+
+      function drawingSlots(record) {
+        // The slots the print's own rows still draw from. Their spools are spoken
+        // for, so none of them is anybody's backup.
+        return record.filaments.filter(stillDrawing).map(function (usage) {
+          return usage.slot_index;
+        });
+      }
+
+      function backupSpools(usage, spool, loaded, busy) {
+        // What the printer's filament backup could carry this filament on with:
+        // a spool of the same material and colour in another slot, the only
+        // kind Bambu switches to. Whether the backup is switched on in the
+        // printer no report says, so it is named beside the warning. A spool
+        // without material or colour matches nothing.
+        if (!spool.material || !spool.color) return [];
+        return Object.keys(loaded || {}).filter(function (slot) {
+          return busy.indexOf(slot) < 0 && loaded[slot] !== usage.spool_id;
+        }).map(function (slot) {
+          return { slot: slot, spool: spools.get(loaded[slot]) };
+        }).filter(function (entry) {
+          return entry.spool && entry.spool.remaining > 0 &&
+            entry.spool.material === spool.material && entry.spool.color === spool.color;
+        });
+      }
+
+      function coveredWith(usage, spool, backups) {
+        var total = backups.reduce(function (sum, entry) {
+          return sum + entry.spool.remaining;
+        }, spool.remaining);
+        return total >= stillNeeded(usage);
+      }
+
+      function backupBadge(entry) {
+        return el('span', 'badge',
+          t('history.backupIn', { slot: entry.slot, grams: grams(entry.spool.remaining) }));
       }
 
       function warningBadge(level) {
