@@ -180,7 +180,9 @@ def _used_so_far(row: Any, curves: dict[int, list[float]], layer: int | None) ->
     and a wrong number here would be read as fact.
     """
     share = rules.share_at_layer(curves.get(int(row.filament_id)), layer)
-    return None if share is None else rules.share_of(row, share)
+    if share is None:
+        return None
+    return rules.share_of(row, rules.share_within(row.from_fraction, row.to_fraction, share))
 
 
 def _layer_count(stored: str | None) -> int | None:

@@ -358,7 +358,9 @@ async def spend_print(db: AsyncSession, print_id: int) -> dict[int, float]:
             return 1.0
 
         exact = rules.share_at_layer(curves.get(int(row.filament_id)), record.stopped_at_layer)
-        return linear if exact is None else exact
+        reached = linear if exact is None else exact
+        # A row split by a swap covers only part of the print, see share_within.
+        return rules.share_within(row.from_fraction, row.to_fraction, reached)
 
     rows = await store.list_filaments(db, print_id)
     pending = [row for row in rows if row.spool_id is not None and row.spent_at is None]

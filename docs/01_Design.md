@@ -372,6 +372,13 @@ entries, and the two new columns `from_fraction` and `to_fraction` say which par
 of the print each of them covers. Both empty means the whole print, which is the
 normal case and shows nothing extra on the page.
 
+Every share taken of a split row is measured on that span (`rules.share_within`):
+a print stopped at 70 per cent after a swap at 40 charges the first spool its
+whole part and the second half of its part, and the "used so far" of a running
+print counts the same way. Applying the 70 per cent of the whole print to each
+part, as before 1.1.2, charged the first spool too little and the second too
+much.
+
 **The printer's filament backup is the same case in another slot.** When a tray
 runs empty and the AMS backup carries the print on from another tray with the
 same filament, the original slot stays empty and the comparison above, which

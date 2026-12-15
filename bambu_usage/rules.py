@@ -281,6 +281,36 @@ def refilled_row(
     return ran_out[0] if len(ran_out) == 1 else None
 
 
+def share_within(
+    from_fraction: float | None,
+    to_fraction: float | None,
+    share: float,
+) -> float:
+    """What part of a row's own span the print had covered at *share*.
+
+    *share* is how far the print got with this filament, over the whole print.
+    A row split by a swap or a filament backup covers only (from, to) of it, and
+    its amount was narrowed to that span, so the whole-print share applied to
+    it directly would charge the first part too little and the second part too
+    much. A row covering the whole print, both ends None, gets *share* back.
+
+    >>> share_within(None, None, 0.6)
+    0.6
+    >>> share_within(None, 0.4, 0.6), share_within(0.5, None, 0.75)
+    (1.0, 0.5)
+    """
+    start = 0.0 if from_fraction is None else float(from_fraction)
+    end = 1.0 if to_fraction is None else float(to_fraction)
+    if end <= start:
+        return 0.0
+    return _clamp_share((share - start) / (end - start))
+
+
+def _clamp_share(share: float) -> float:
+    """*share* pulled into 0 to 1, so no row is charged more than it holds."""
+    return min(max(share, 0.0), 1.0)
+
+
 def share_at_layer(curve: list[float] | None, layer: int | None) -> float | None:
     """How much of a filament had been used once *layer* was done.
 
@@ -315,7 +345,7 @@ def booking_factor(*, was_stopped: bool, completed_fraction: float | None) -> fl
     if completed_fraction is None:
         return 0.0
 
-    return min(max(float(completed_fraction), 0.0), 1.0)
+    return _clamp_share(float(completed_fraction))
 
 
 def print_cost(rows: Iterable[Any], prices: dict[int, float]) -> float | None:

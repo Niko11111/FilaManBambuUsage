@@ -24,6 +24,7 @@ from bambu_usage.rules import (
     resolve_slot_indexes,
     should_spend,
     slot_index,
+    share_within,
     split_share,
     sum_grams_per_spool,
     tray_to_slot_index,
@@ -273,6 +274,25 @@ class SplitShareTest(unittest.TestCase):
         self.assertIsNone(split_share(0.4, None, 0.2))
         self.assertIsNone(split_share(0.0, 0.4, 0.6))
 
+
+
+class ShareWithinTest(unittest.TestCase):
+    """How far a split row got, measured on its own span."""
+
+    def test_a_whole_row_keeps_the_share_of_the_print(self):
+        self.assertEqual(share_within(None, None, 0.6), 0.6)
+
+    def test_a_first_part_that_is_over_is_whole(self):
+        self.assertEqual(share_within(None, 0.4, 0.6), 1.0)
+
+    def test_a_second_part_counts_from_its_start(self):
+        self.assertEqual(share_within(0.5, None, 0.75), 0.5)
+
+    def test_a_part_the_print_has_not_reached_is_untouched(self):
+        self.assertEqual(share_within(0.4, None, 0.2), 0.0)
+
+    def test_an_empty_span_is_never_charged(self):
+        self.assertEqual(share_within(0.4, 0.4, 0.6), 0.0)
 
 
 class RefilledRowTest(unittest.TestCase):
