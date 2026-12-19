@@ -90,6 +90,14 @@ ASSIGNMENT_CHECK_INTERVAL_SECONDS = 30
 # reports, starts over, so a share taken long ago is never split on.
 REFILL_CONFIRM_WITHIN_SECONDS = 3 * ASSIGNMENT_CHECK_INTERVAL_SECONDS
 
+# The one request sent on connect, asking the printer for its full state.
+# bambulabs_api would send pushall, get_version and upgrade.get_history as one
+# bundle, and firmware with Authorization Control answers that bundle with
+# HMS_0500-0500-0001-0007 ("MQTT command verification failed") on the printer's
+# screen, while a lone pushall passes. The Bambu Lab driver went the same way in
+# 2.12.1 (FilaMan issue #258).
+PUSHALL_REQUEST = {"pushing": {"command": "pushall"}}
+
 # gcode_state values that matter. PREPARE -> RUNNING marks a local print start.
 
 @dataclass
@@ -145,13 +153,13 @@ class PrinterListener:
         """Connect and begin consuming reports.
 
         bambulabs_api brings the parts that are tedious to get right: implicit
-        TLS, the credentials, the subscription to device/<serial>/report, and a
-        pushall on connect, which is what makes the printer send its full state
-        instead of leaving us blind until the next change.
+        TLS, the credentials and the subscription to device/<serial>/report. Its
+        own request on connect is switched off; _on_connect sends a lone pushall
+        instead, see PUSHALL_REQUEST.
         """
         from bambulabs_api import PrinterMQTTClient
 
-        client = PrinterMQTTClient(self.host, self.access_code, self.serial)
+        client = PrinterMQTTClient(self.host, self.access_code, self.serial, pushall_on_connect=False)
         client.on_message_handler = self._on_message
         client.on_connect_handler = self._on_connect
         client.on_disconnect_handler = self._on_disconnect
@@ -210,11 +218,37 @@ class PrinterListener:
 
         asyncio.run_coroutine_threadsafe(self.handle_message(payload), self.loop)
 
-    def _on_connect(self, *_arguments: Any) -> None:
-        """Runs in paho's thread when the connection is up."""
+    def _on_connect(self, printer_client: Any, mqtt_client: Any, *details: Any) -> None:
+        """Runs in paho's thread when the printer answered a connection attempt.
+
+        bambulabs_api calls this for a refused attempt too. *details* are paho's
+        userdata, flags, reason code and properties; only the reason code is
+        read, so a refused attempt sends no request into a closed connection.
+        """
         self.connected = True
         self.last_error = None
         asyncio.run_coroutine_threadsafe(self.publish_status(), self.loop)
+
+        reason_code = details[2] if len(details) > 2 else None
+        if getattr(reason_code, "is_failure", False):
+            return
+        self._request_full_state(printer_client, mqtt_client)
+
+    def _request_full_state(self, printer_client: Any, mqtt_client: Any) -> None:
+        """Ask the printer for its full state, without which we stay blind until
+        the next change. Runs in paho's thread.
+
+        A request that does not go out costs nothing but the wait for the next
+        report, so it is logged and the connection carries on.
+        """
+        try:
+            outcome = mqtt_client.publish(printer_client.command_topic, json.dumps(PUSHALL_REQUEST))
+        except (OSError, RuntimeError, ValueError) as error:
+            logger.warning("printer %s: pushall not sent: %s", self.printer_id, error)
+            return
+
+        if getattr(outcome, "rc", 0) != 0:
+            logger.warning("printer %s: pushall not sent, paho rc %s", self.printer_id, outcome.rc)
 
     def _on_disconnect(self, *_arguments: Any) -> None:
         """Runs in paho's thread when the connection drops. paho reconnects."""

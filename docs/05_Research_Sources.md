@@ -107,6 +107,7 @@ Read as of 2026-08-20, MIT.
 | `PrinterMQTTClient(hostname, access, serial)` sets up implicit TLS, credentials and the subscription to `device/<serial>/report` | `bambulabs_api/mqtt_client.py`, `__init__` and `_on_connect` |
 | `on_message_handler` hands out the **raw** paho message, so no second MQTT library is needed | `bambulabs_api/mqtt_client.py`, `_on_message` |
 | A `pushall` is sent on connect, which is what makes a printer report its full state instead of only the next change | `bambulabs_api/mqtt_client.py`, `_on_connect` |
+| That request on connect is a bundle of `pushall`, `get_version` and `upgrade.get_history`, sent unless `pushall_on_connect=False` (2.6.0 to 2.6.6). Firmware with Authorization Control answers the bundle with HMS_0500-0500-0001-0007; the plugin therefore switches it off and sends a lone `pushall` itself (1.1.3, as the Bambu Lab driver since 2.12.1, FilaMan issue #258) | `bambulabs_api/mqtt_client.py`, `__init__` and `_on_connect` |
 | `download_file()` buffers the whole archive in a `BytesIO` | `bambulabs_api/ftp_client.py` |
 | `connect_and_run` catches every exception, logs it and returns `None`, so a refused connection looks like an empty file | `bambulabs_api/ftp_client.py` |
 | The FTPS socket timeout is left unset, which means block forever | `bambulabs_api/ftp_client.py`, `connect_and_run` |

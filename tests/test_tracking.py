@@ -11,6 +11,7 @@ The scaffolding follows the tests akira69 wrote for pull request #2.
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 import tempfile
 import unittest
@@ -53,6 +54,11 @@ class FakePaho:
 
     def __init__(self):
         self.calls = []
+        self.published = []
+
+    def publish(self, topic, payload):
+        self.published.append((topic, json.loads(payload)))
+        return SimpleNamespace(rc=0)
 
     def disconnect(self):
         self.calls.append("disconnect")
@@ -64,8 +70,10 @@ class FakePaho:
 class FakeMQTT:
     """Stands in for bambulabs_api.PrinterMQTTClient. Reports are fed by hand."""
 
-    def __init__(self, host, access_code, serial):
+    def __init__(self, host, access_code, serial, **options):
         self.running = False
+        self.options = options
+        self.command_topic = f"device/{serial}/request"
         self._client = FakePaho()
 
     def connect(self):
@@ -413,6 +421,37 @@ class TrackingTest(unittest.IsolatedAsyncioTestCase):
         await self.switch_plugin(False)
 
         self.assertEqual(client._client.calls, ["disconnect", "loop_stop"])
+
+    async def test_connecting_sends_a_lone_pushall(self):
+        # The library's bundle of pushall, get_version and upgrade.get_history
+        # put HMS_0500-0500-0001-0007 on an X1C's screen at every connect.
+        await supervisor.refresh_printers()
+        listener = self.owner.listeners[PRINTER_ID]
+        client = listener.client
+
+        # The status write _on_connect schedules is not what this is about, and
+        # left running it would outlive the test's database.
+        with mock.patch.object(listener, "publish_status", new=mock.AsyncMock()):
+            listener._on_connect(client, client._client, None, None, 0, None)
+            await asyncio.sleep(0)
+
+        self.assertEqual(client.options, {"pushall_on_connect": False})
+        self.assertEqual(
+            client._client.published,
+            [("device/serial/request", {"pushing": {"command": "pushall"}})],
+        )
+
+    async def test_a_refused_connection_sends_nothing(self):
+        await supervisor.refresh_printers()
+        listener = self.owner.listeners[PRINTER_ID]
+        client = listener.client
+        refused = SimpleNamespace(is_failure=True)
+
+        with mock.patch.object(listener, "publish_status", new=mock.AsyncMock()):
+            listener._on_connect(client, client._client, None, None, refused, None)
+            await asyncio.sleep(0)
+
+        self.assertEqual(client._client.published, [])
 
     async def test_taking_a_print_over_fetches_no_3mf(self):
         # A cloud print's file is gone from the printer by then, and the failed

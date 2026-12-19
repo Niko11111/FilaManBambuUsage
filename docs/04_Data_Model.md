@@ -67,23 +67,37 @@ From `app/models/printer.py` and `app/models/spool.py`, read only.
 ### spools
 
 Only ever **written** through `SpoolService`, never directly. Three fields are
-read on top of that, for what a print cost:
+read on top of that, for what a print cost, and two of the spool's filament:
 
 | Field | Use |
 |---|---|
 | `purchase_price` | what the spool cost |
 | `initial_total_weight_g` | gross weight when it was new |
 | `empty_spool_weight_g` | the empty spool |
+| `filaments.price` | the filament's list price, for a spool without a purchase price |
+| `filaments.raw_material_weight_g` | the material on one spool of that filament |
 
-The price of one gram is `purchase_price / (initial_total_weight_g -
-empty_spool_weight_g)`. That net weight is FilaMan's own arithmetic, the figure
-`SpoolService.rebuild_remaining_weight()` starts a spool at, so both agree on
-what "a gram of filament" means.
+The price of one gram follows FilaMan's own rule, `price_per_gram` in
+`app/services/print_job_service.py`, so a print costs the same in the plugin as
+in FilaMan's print jobs:
 
-A spool missing any of the three gets no price and is left out of the total. The
-filament price is deliberately not used as a fallback: what it refers to is not
-established, and a made up amount of money next to a real one is worse than a
-gap.
+1. `purchase_price / (initial_total_weight_g - empty_spool_weight_g)`, a
+   missing empty spool counting as zero. Where that is no positive weight, the
+   filament's `raw_material_weight_g` takes its place.
+2. Without a purchase price: `filaments.price / raw_material_weight_g`.
+
+Anything else gets no price and is left out of the total. Until 1.1.2 the plugin
+priced only spools with all three spool fields and never used the filament
+price, which left every spool created from an RFID tag without a cost. The rule
+is ported rather than called because the plugin runs on FilaMan 2.0.6, before
+print jobs existed; `tests/test_filaman.py` compares the two wherever FilaMan is
+importable.
+
+The cost is worked out when the history is shown, from the spool and filament as
+they are then. A price entered or changed later therefore also prices the prints
+before it, and 1.1.3 gives older prints on RFID spools a cost they did not show
+before. `filaments.price_currency` is not read, as in FilaMan: every amount is
+labelled with FilaMan's currency.
 
 ## 3. Deducting
 
