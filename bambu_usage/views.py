@@ -145,12 +145,13 @@ async def _live_layers(db: AsyncSession) -> dict[int, int]:
     }
 
 
-async def _loaded_spools(db: AsyncSession, row: Any) -> dict[str, int]:
-    """The spools in the slots of a printer that is printing, for the page.
+async def _slot_facts(db: AsyncSession, row: Any) -> tuple[dict[str, int], dict[str, str]]:
+    """What FilaMan knows about a printer's slots, for the page.
 
-    Asked only while a print runs, the one time the page looks for a backup
-    spool. It is a hint, so where FilaMan cannot say (a model or column moved, a
-    query failed) the page names none and the status of every printer still
+    The name of every slot, and, only while a print runs, the one time the page
+    looks for a backup spool, the spool in each. Both are a courtesy, so where
+    FilaMan cannot say (a model or column moved, a query failed) the page shows
+    slot indexes and names no backup, and the status of every printer still
     arrives. The rows it was built from are plain result rows, which a rollback
     leaves readable.
     """
@@ -158,16 +159,18 @@ async def _loaded_spools(db: AsyncSession, row: Any) -> dict[str, int]:
 
     from . import filaman
 
-    if row.current_print_id is None:
-        return {}
+    printer_id = int(row.printer_id)
     try:
-        return await filaman.loaded_spools(db, int(row.printer_id))
+        names = await filaman.slot_names(db, printer_id)
+        if row.current_print_id is None:
+            return {}, names
+        return await filaman.loaded_spools(db, printer_id), names
     except (filaman.FilaManUnavailableError, AttributeError):
-        logger.warning("printer %s: FilaMan's slots are not readable", row.printer_id)
+        logger.warning("printer %s: FilaMan's slots are not readable", printer_id)
     except SQLAlchemyError:
         await db.rollback()
-        logger.exception("printer %s: reading FilaMan's slots failed", row.printer_id)
-    return {}
+        logger.exception("printer %s: reading FilaMan's slots failed", printer_id)
+    return {}, {}
 
 
 def _used_so_far(row: Any, curves: dict[int, list[float]], layer: int | None) -> float | None:
@@ -208,9 +211,12 @@ async def get_printer_status(db: AsyncSession) -> list[PrinterStatus]:
     from . import store
     from .schemas import PrinterStatus
 
-    return [
-        PrinterStatus(
-            loaded_spools=await _loaded_spools(db, row),
+    statuses = []
+    for row in await store.list_printer_status(db):
+        loaded, names = await _slot_facts(db, row)
+        statuses.append(PrinterStatus(
+            loaded_spools=loaded,
+            slot_names=names,
             printer_id=int(row.printer_id),
             printer_name=row.printer_name or "",
             connected=bool(row.connected),
@@ -224,9 +230,8 @@ async def get_printer_status(db: AsyncSession) -> list[PrinterStatus]:
             active_slot_index=row.active_slot_index,
             last_error=row.last_error,
             updated_at=row.updated_at,
-        )
-        for row in await store.list_printer_status(db)
-    ]
+        ))
+    return statuses
 
 
 async def get_thumbnail(db: AsyncSession, print_id: int) -> tuple[bytes, str] | None:

@@ -1463,6 +1463,8 @@
         var loaded = isRunning ? loadedSpools(record.printer_id) : {};
         var busy = drawingSlots(record);
         record.filaments.forEach(function (usage) {
+          // Each row learns its printer, whose status carries the slot names.
+          usage.printerId = record.printer_id;
           list.appendChild(filamentBlock(usage, isRunning, activeSlot, loaded, busy));
         });
         body.appendChild(list);
@@ -1777,7 +1779,7 @@
         var backups = level === 'tooLittle' ? backupSpools(usage, spool, loaded, busy) : [];
         if (backups.length && coveredWith(usage, spool, backups)) level = 'alone';
         if (level) named.appendChild(warningBadge(level));
-        backups.forEach(function (entry) { named.appendChild(backupBadge(entry)); });
+        backups.forEach(function (entry) { named.appendChild(backupBadge(usage, entry)); });
         text.appendChild(named);
 
         text.appendChild(el('div', 'filament-figures', filamentFigures(usage)));
@@ -1793,12 +1795,21 @@
         return block;
       }
 
+      function slotText(usage) {
+        // FilaMan's own name for the slot, the one its printer view shows
+        // ("AMS 1 - Slot 3" rather than "0-2"); the index where it has none.
+        if (usage.slot_index === EXTERNAL_SLOT_INDEX) return t('history.external');
+        if (!usage.slot_index) return t('history.slotIs', { slot: '-' });
+        var printer = printers.find(function (entry) {
+          return entry.printer_id === usage.printerId;
+        });
+        var name = printer && printer.slot_names ? printer.slot_names[usage.slot_index] : null;
+        return name || t('history.slotIs', { slot: usage.slot_index });
+      }
+
       function filamentWhat(usage) {
         var what = el('div', 'filament-what', usage.material || '-');
-        what.appendChild(el('span', null,
-          usage.slot_index === EXTERNAL_SLOT_INDEX
-            ? t('history.external')
-            : t('history.slotIs', { slot: usage.slot_index || '-' })));
+        what.appendChild(el('span', null, slotText(usage)));
 
         if (isSplit(usage)) {
           what.appendChild(el('span', null, t('history.span', {
@@ -1878,9 +1889,10 @@
         return total >= stillNeeded(usage);
       }
 
-      function backupBadge(entry) {
+      function backupBadge(usage, entry) {
+        var slot = slotText({ slot_index: entry.slot, printerId: usage.printerId });
         return el('span', 'badge',
-          t('history.backupIn', { slot: entry.slot, grams: grams(entry.spool.remaining) }));
+          t('history.backupIn', { slot: slot, grams: grams(entry.spool.remaining) }));
       }
 
       function warningBadge(level) {
@@ -2014,7 +2026,7 @@
         head.appendChild(el('div', 'picker-title', t('editor.heading')));
         head.appendChild(el('div', 'picker-wanted', t('picker.wanted', {
           material: usage.material || '-',
-          slot: usage.slot_index || '-'
+          slot: slotText(usage)
         })));
 
         var needs = neededLine(usage);

@@ -439,6 +439,15 @@ name and the outcome as a badge, a line of facts underneath, and then one block
 per filament with its colour, its slot, the spool it was booked against and the
 two weights.
 
+The slot is shown by the name FilaMan's Bambu Lab driver gives it, "AMS 1 -
+Slot 3" or "AMS HT 1 - Slot 1", the name FilaMan's own printer view uses, and
+not by its index "0-2". The status route carries the names per printer
+(`slot_names`, from `PrinterSlot.name`); a slot FilaMan no longer knows, on an
+old print or a removed AMS, falls back to its index. FilaMan's slot
+**locations** are named differently by the driver ("AMS C1" for the same slot,
+letter for the tray and number for the unit), which is why the page does not
+use them.
+
 The facts are printer, whether the job came from the cloud or from the printer
 itself, when it ran, how long it took (or what the slicer predicted while it is
 still running), how much material, how many layers, how many objects and which

@@ -277,6 +277,22 @@ async def loaded_spools(db: AsyncSession, printer_id: int) -> dict[str, int]:
     return loaded
 
 
+async def slot_names(db: AsyncSession, printer_id: int) -> dict[str, str]:
+    """What FilaMan's Bambu Lab driver calls each slot of *printer_id*.
+
+    "AMS 1 - Slot 3" and "AMS HT 1 - Slot 1" say more than "0-2" and "128-0",
+    and they are the names FilaMan's own printer view shows, so the page uses
+    them rather than inventing a third scheme. The driver also knows the AMS
+    Lite and the AMS 3H, which a scheme of our own would have to learn first.
+    A slot without a name is left out, and the page falls back to its index.
+    """
+    return {
+        index: str(slot.name)
+        for slot in await _printer_slots(db, printer_id)
+        if (index := _slot_index_of(slot)) is not None and slot.name
+    }
+
+
 async def _printer_slots(db: AsyncSession, printer_id: int) -> list[Any]:
     """Every PrinterSlot FilaMan keeps for *printer_id*."""
     (select,) = _import_names("sqlalchemy", "select")

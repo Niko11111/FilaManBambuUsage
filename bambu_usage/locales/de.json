@@ -74,7 +74,7 @@
     "foundByTag": "über RFID erkannt",
     "errorCode": "Druckerfehler {code}",
     "assignedByHand": "manuell zugeordnet",
-    "backupIn": "Ersatz in Slot {slot}, {grams}"
+    "backupIn": "Ersatz in {slot}, {grams}"
   },
   "printType": {
     "cloud": "Cloud-Druck",
@@ -86,7 +86,7 @@
   },
   "picker": {
     "heading": "Spule wählen",
-    "wanted": "Slot {slot}, der Slicer wollte {material}",
+    "wanted": "{slot}, der Slicer wollte {material}",
     "all": "Alle",
     "search": "Suchen",
     "sortMatch": "Passende zuerst",
