@@ -19,6 +19,7 @@ router, app, bambulabs_api or fastapi. Enforced by tools/check_architecture.py.
 
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
@@ -29,6 +30,8 @@ if TYPE_CHECKING:  # imported for annotations only
 
     from .diagnostics import PrintFacts, Versions
     from .schemas import PrinterStatus, PrintRecord
+
+logger = logging.getLogger(__name__)
 
 # How many of the latest prints the help card's text describes. Three cover a
 # question about "the last print" and the one before it, and stay short enough
@@ -142,6 +145,34 @@ async def _live_layers(db: AsyncSession) -> dict[int, int]:
     }
 
 
+async def _slot_facts(db: AsyncSession, row: Any) -> tuple[dict[str, int], dict[str, str]]:
+    """What FilaMan knows about a printer's slots, for the page.
+
+    The name of every slot, and, only while a print runs, the one time the page
+    looks for a backup spool, the spool in each. Both are a courtesy, so where
+    FilaMan cannot say (a model or column moved, a query failed) the page shows
+    slot indexes and names no backup, and the status of every printer still
+    arrives. The rows it was built from are plain result rows, which a rollback
+    leaves readable.
+    """
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from . import filaman
+
+    printer_id = int(row.printer_id)
+    try:
+        names = await filaman.slot_names(db, printer_id)
+        if row.current_print_id is None:
+            return {}, names
+        return await filaman.loaded_spools(db, printer_id), names
+    except (filaman.FilaManUnavailableError, AttributeError):
+        logger.warning("printer %s: FilaMan's slots are not readable", printer_id)
+    except SQLAlchemyError:
+        await db.rollback()
+        logger.exception("printer %s: reading FilaMan's slots failed", printer_id)
+    return {}, {}
+
+
 def _used_so_far(row: Any, curves: dict[int, list[float]], layer: int | None) -> float | None:
     """What a running print has laid down of one filament by now.
 
@@ -152,7 +183,9 @@ def _used_so_far(row: Any, curves: dict[int, list[float]], layer: int | None) ->
     and a wrong number here would be read as fact.
     """
     share = rules.share_at_layer(curves.get(int(row.filament_id)), layer)
-    return None if share is None else rules.share_of(row, share)
+    if share is None:
+        return None
+    return rules.share_of(row, rules.share_within(row.from_fraction, row.to_fraction, share))
 
 
 def _layer_count(stored: str | None) -> int | None:
@@ -178,8 +211,12 @@ async def get_printer_status(db: AsyncSession) -> list[PrinterStatus]:
     from . import store
     from .schemas import PrinterStatus
 
-    return [
-        PrinterStatus(
+    statuses = []
+    for row in await store.list_printer_status(db):
+        loaded, names = await _slot_facts(db, row)
+        statuses.append(PrinterStatus(
+            loaded_spools=loaded,
+            slot_names=names,
             printer_id=int(row.printer_id),
             printer_name=row.printer_name or "",
             connected=bool(row.connected),
@@ -193,9 +230,8 @@ async def get_printer_status(db: AsyncSession) -> list[PrinterStatus]:
             active_slot_index=row.active_slot_index,
             last_error=row.last_error,
             updated_at=row.updated_at,
-        )
-        for row in await store.list_printer_status(db)
-    ]
+        ))
+    return statuses
 
 
 async def get_thumbnail(db: AsyncSession, print_id: int) -> tuple[bytes, str] | None:

@@ -227,14 +227,9 @@ async def resolve_spool_for_slot(
     instead of guessing.
     """
     (select,) = _import_names("sqlalchemy", "select")
-    PrinterSlot, PrinterSlotAssignment = _import_names(
-        "app.models.printer", "PrinterSlot", "PrinterSlotAssignment"
-    )
+    (PrinterSlotAssignment,) = _import_names("app.models.printer", "PrinterSlotAssignment")
 
-    slots = (
-        await db.execute(select(PrinterSlot).where(PrinterSlot.printer_id == printer_id))
-    ).scalars().all()
-
+    slots = await _printer_slots(db, printer_id)
     slot = next((s for s in slots if _slot_index_of(s) == slot_index), None)
     if slot is None:
         return None
@@ -246,6 +241,68 @@ async def resolve_spool_for_slot(
     ).scalars().first()
 
     return assignment.spool_id if assignment is not None else None
+
+
+async def loaded_spools(db: AsyncSession, printer_id: int) -> dict[str, int]:
+    """Which FilaMan spool sits in which slot of *printer_id*, by slot_index.
+
+    Only slots holding a spool are listed. The page reads it to name a spool the
+    printer's filament backup could carry a print on with. Matched in Python
+    for the same reason as resolve_spool_for_slot, and where a slot carries more
+    than one assignment the first found counts, as it does there.
+    """
+    (select,) = _import_names("sqlalchemy", "select")
+    (PrinterSlotAssignment,) = _import_names("app.models.printer", "PrinterSlotAssignment")
+
+    indexes = {
+        slot.id: index
+        for slot in await _printer_slots(db, printer_id)
+        if (index := _slot_index_of(slot)) is not None
+    }
+    if not indexes:
+        return {}
+
+    assignments = (
+        await db.execute(
+            select(PrinterSlotAssignment).where(
+                PrinterSlotAssignment.slot_id.in_(list(indexes))
+            )
+        )
+    ).scalars().all()
+
+    loaded: dict[str, int] = {}
+    for assignment in assignments:
+        if assignment.spool_id is not None:
+            loaded.setdefault(indexes[assignment.slot_id], int(assignment.spool_id))
+    return loaded
+
+
+async def slot_names(db: AsyncSession, printer_id: int) -> dict[str, str]:
+    """What FilaMan's Bambu Lab driver calls each slot of *printer_id*.
+
+    "AMS 1 - Slot 3" and "AMS HT 1 - Slot 1" say more than "0-2" and "128-0",
+    and they are the names FilaMan's own printer view shows, so the page uses
+    them rather than inventing a third scheme. The driver also knows the AMS
+    Lite and the AMS 3H, which a scheme of our own would have to learn first.
+    A slot without a name is left out, and the page falls back to its index.
+    """
+    return {
+        index: str(slot.name)
+        for slot in await _printer_slots(db, printer_id)
+        if (index := _slot_index_of(slot)) is not None and slot.name
+    }
+
+
+async def _printer_slots(db: AsyncSession, printer_id: int) -> list[Any]:
+    """Every PrinterSlot FilaMan keeps for *printer_id*."""
+    (select,) = _import_names("sqlalchemy", "select")
+    (PrinterSlot,) = _import_names("app.models.printer", "PrinterSlot")
+
+    return list(
+        (
+            await db.execute(select(PrinterSlot).where(PrinterSlot.printer_id == printer_id))
+        ).scalars().all()
+    )
 
 
 def _slot_index_of(slot: Any) -> str | None:

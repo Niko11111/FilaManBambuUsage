@@ -85,6 +85,11 @@ MAX_ERROR_LENGTH = 500
 # seconds, and this costs one small query per slot.
 ASSIGNMENT_CHECK_INTERVAL_SECONDS = 30
 
+# A filament backup seen once is confirmed only by a check that follows soon
+# after. One that comes much later, after a failed check or a pause in the
+# reports, starts over, so a share taken long ago is never split on.
+REFILL_CONFIRM_WITHIN_SECONDS = 3 * ASSIGNMENT_CHECK_INTERVAL_SECONDS
+
 # gcode_state values that matter. PREPARE -> RUNNING marks a local print start.
 
 @dataclass
@@ -114,6 +119,10 @@ class PrinterListener:
     last_assignment_check: datetime | None = None
     # Each tray_now the running print reported, see diagnostics.TRAYS_SEEN_KEY.
     trays_seen: list[list[Any]] = field(default_factory=list)
+    # A filament backup seen once and waiting for the next check to confirm it:
+    # row id, the slot moved to, the share of that row's filament at first
+    # sight, and when. See _confirmed_refill.
+    refill_seen: tuple[int, str, float | None, datetime] | None = None
     # Every report runs as its own task, and acting on one can take a minute
     # (the 3MF download). Without this, the end of a print cancelled within
     # seconds would overtake its own start and leave it "running" for good.
@@ -307,6 +316,7 @@ class PrinterListener:
         self.current_file_name = job.file_name
         self.last_assignment_check = None
         self.trays_seen = []
+        self.refill_seen = None
         logger.info(
             "printer %s: print %s started, %s, %d filaments",
             self.printer_id,
@@ -566,21 +576,31 @@ class PrinterListener:
 
         fraction = completed_fraction(self.state)
         layer = layer_of(self.state)
+        # Kept apart, because the loop below reuses the name for a share.
+        checked_at = at
 
         async with self.sessions() as db:
             record = await store.get_print(db, self.current_print_id)
             curves = store.decode_layer_shares(record.layer_shares) if record else {}
+            # Collected on the way for _watch_refill, which needs the same
+            # lookups and would otherwise repeat them.
+            open_rows: list[Any] = []
+            empty_slots: set[str] = set()
 
             for row in await store.list_filaments(db, self.current_print_id):
-                if row.slot_index is None or row.spent_at is not None:
+                if row.spent_at is not None or row.to_fraction is not None:
                     continue
-                if row.to_fraction is not None:
+                open_rows.append(row)
+                if row.slot_index is None:
                     continue
 
                 current = await filaman.resolve_spool_for_slot(
                     db, self.printer_id, row.slot_index
                 )
-                if current is None or current == row.spool_id:
+                if current is None:
+                    empty_slots.add(row.slot_index)
+                    continue
+                if current == row.spool_id:
                     continue
 
                 if row.spool_id is None:
@@ -619,6 +639,91 @@ class PrinterListener:
                         current,
                         at * 100,
                     )
+
+            refill = self._confirmed_refill(
+                open_rows, empty_slots, curves, (fraction, layer), checked_at
+            )
+            if refill is not None:
+                await self._follow_refill(db, *refill)
+
+    def _confirmed_refill(
+        self,
+        open_rows: list[Any],
+        empty_slots: set[str],
+        curves: dict[int, list[float]],
+        progress: tuple[float | None, int | None],
+        checked_at: datetime,
+    ) -> tuple[int, str, float | None] | None:
+        """A filament backup seen on this check and the one before it, if any.
+
+        _watch_assignments rightly ignores a slot that has run empty, because
+        during a swap by hand it is empty for a moment. When the printer's AMS
+        backup takes over instead, that slot stays empty and the rest of the
+        print draws from another one, which nothing else would ever notice. Left
+        alone, the whole print is booked to the empty spool.
+
+        Whether that happened is rules.refilled_row's call. It rests on FilaMan's
+        Bambu Lab driver dropping the assignment of a tray that ran out, which it
+        did on the X1C on 2026-12-15. Seen once, the finding waits for the next
+        check, so a report caught mid change splits nothing; confirmed, it comes
+        back as (row id, the slot moved to, the share at first sight).
+        """
+        fraction, layer = progress
+        active = self._active_slot_index()
+        row_id = rules.refilled_row(
+            [(int(row.id), row.slot_index, row.spool_id is not None) for row in open_rows],
+            active,
+            empty_slots,
+        )
+        if row_id is None or active is None:
+            self.refill_seen = None
+            return None
+
+        seen = self.refill_seen
+        if (
+            seen is not None
+            and seen[:2] == (row_id, active)
+            and (checked_at - seen[3]).total_seconds() <= REFILL_CONFIRM_WITHIN_SECONDS
+        ):
+            self.refill_seen = None
+            return row_id, active, seen[2]
+
+        row = next(row for row in open_rows if int(row.id) == row_id)
+        exact = rules.share_at_layer(curves.get(int(row.filament_id)), layer)
+        self.refill_seen = (row_id, active, fraction if exact is None else exact, checked_at)
+        return None
+
+    async def _follow_refill(
+        self, db: Any, row_id: int, slot: str, share: float | None
+    ) -> None:
+        """Split a row where the filament backup took over, onto its new slot.
+
+        The second part takes whatever spool FilaMan has in that slot, or none
+        yet, which is then picked up like any late assignment.
+        """
+        from . import filaman, service
+
+        if share is None:
+            logger.warning(
+                "printer %s: the filament backup moved row %s to slot %s, but the "
+                "progress is unknown, so nothing was split",
+                self.printer_id,
+                row_id,
+                slot,
+            )
+            return
+
+        spool = await filaman.resolve_spool_for_slot(db, self.printer_id, slot)
+        if await service.split_filament_row(db, row_id, share, spool, new_slot_index=slot):
+            logger.info(
+                "printer %s: the filament backup moved row %s to slot %s, spool %s, "
+                "at %.0f%% of its filament",
+                self.printer_id,
+                row_id,
+                slot,
+                spool,
+                share * 100,
+            )
 
     async def publish_status(self) -> None:
         """Write what this listener knows into the table the page reads."""

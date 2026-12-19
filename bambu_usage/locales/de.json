@@ -73,7 +73,8 @@
     "durationHoursOnly": "{hours} h",
     "foundByTag": "über RFID erkannt",
     "errorCode": "Druckerfehler {code}",
-    "assignedByHand": "manuell zugeordnet"
+    "assignedByHand": "manuell zugeordnet",
+    "backupIn": "Ersatz in {slot}, {grams}"
   },
   "printType": {
     "cloud": "Cloud-Druck",
@@ -85,7 +86,7 @@
   },
   "picker": {
     "heading": "Spule wählen",
-    "wanted": "Slot {slot}, der Slicer wollte {material}",
+    "wanted": "{slot}, der Slicer wollte {material}",
     "all": "Alle",
     "search": "Suchen",
     "sortMatch": "Passende zuerst",
@@ -98,7 +99,8 @@
     "needsWithLength": "braucht {grams} (~{metres} m)",
     "printed": "{grams} gedruckt",
     "tooLittle": "reicht nicht",
-    "tight": "wird knapp"
+    "tight": "wird knapp",
+    "tooLittleAlone": "reicht allein nicht"
   },
   "printStatus": {
     "running": "läuft",

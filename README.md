@@ -33,8 +33,12 @@ is already set up in FilaMan.
 - **Keeps a history** with plate previews, cost per print, deviation from the
   slicer's estimate, search and filters, and correction by hand: reassign a
   spool (which moves the booking with it), correct an amount, delete an entry
+- **Follows the AMS filament backup**: when the printer carries a print on from
+  another tray because a spool ran empty, the filament is split between both
+  spools at the point of the change
 - **Warns while a print runs** when the assigned spool does not hold enough for
-  what is left to print
+  what is left to print, and names a spool of the same material and colour that
+  the AMS filament backup can take over with
 - **Sits inside FilaMan's navigation** while the page is open, since FilaMan
   1.2.45 renders a plugin page in its own shell. That mechanism came out of this
   plugin as an upstream pull request, so every plugin gained it, not only this

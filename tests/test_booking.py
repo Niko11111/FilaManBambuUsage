@@ -1051,6 +1051,62 @@ class BookingTest(unittest.IsolatedAsyncioTestCase):
         self.assertAlmostEqual(thirds[1].estimated_grams, 12.36, places=2)
         self.assertAlmostEqual(thirds[2].estimated_grams, 12.36, places=2)
 
+    async def test_an_abort_charges_each_part_of_a_split_row_its_own_span(self):
+        # Swapped at 40 per cent, stopped at 70: the first spool's part is over,
+        # the second spool's part is half done. Taking the 70 per cent of the
+        # whole print for both charged the first too little and the second too
+        # much (11.54 g and 17.30 g before the fix).
+        self.slots = {"0-0": 7, "0-1": 8}
+        self.have_spools(7, 8, 9)
+
+        async with self.sessions() as db:
+            print_id = await self.start(db, [0, 1])
+            first = (await store.list_filaments(db, print_id))[0]
+            await service.split_filament_row(db, first.id, 0.4, 9)
+            await service.finish_print(
+                db, print_id, models.STATUS_FAILED, AUTO_WITH_CANCEL, NOW, completed_fraction=0.7
+            )
+
+        booked = {spool: grams for spool, grams, _ in self.consumptions}
+        self.assertAlmostEqual(booked[7], 16.48, places=2)
+        self.assertAlmostEqual(booked[9], 12.36, places=2)
+        self.assertAlmostEqual(booked[8], 8.75, places=2)
+
+    async def test_a_split_row_says_what_its_own_spool_has_laid_down(self):
+        # Split where the gcode curve stood at half of filament 1, watched at
+        # layer two, where it stands at 80 per cent: the first spool is done,
+        # the second has laid down 30 of its 50 per cent.
+        self.slots = {"0-0": 7, "0-1": 8}
+        self.have_spools(7, 8, 9)
+        metadata = self.two_filaments()
+        metadata.layer_shares = {1: [0.5, 0.8, 1.0], 2: [0.0, 0.0, 1.0]}
+
+        async with self.sessions() as db:
+            print_id = await self.start(db, [0, 1], metadata=metadata)
+            first = (await store.list_filaments(db, print_id))[0]
+            await service.split_filament_row(db, first.id, 0.5, 9)
+            await store.upsert_printer_status(
+                db,
+                printer_id=1,
+                printer_name="X1C",
+                connected=True,
+                tracking_enabled=True,
+                updated_at=NOW,
+                current_print_id=print_id,
+                layer_num=2,
+            )
+            await db.commit()
+
+            history = await views.get_history(db)
+
+        used = {
+            usage.spool_id: usage.used_so_far
+            for usage in history[0].filaments
+            if usage.filament_id == 1
+        }
+        self.assertAlmostEqual(used[7], 20.6, places=2)
+        self.assertAlmostEqual(used[9], 12.36, places=2)
+
     async def test_a_booked_row_is_not_split_any_more(self):
         # The print is over as far as that row is concerned.
         self.slots = {"0-0": 7, "0-1": 8}

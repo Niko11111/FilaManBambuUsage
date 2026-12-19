@@ -73,7 +73,8 @@
     "durationHoursOnly": "{hours} h",
     "foundByTag": "found by RFID",
     "errorCode": "printer error {code}",
-    "assignedByHand": "assigned by hand"
+    "assignedByHand": "assigned by hand",
+    "backupIn": "backup in {slot}, {grams}"
   },
   "printType": {
     "cloud": "cloud print",
@@ -85,7 +86,7 @@
   },
   "picker": {
     "heading": "Choose a spool",
-    "wanted": "Slot {slot}, the slicer asked for {material}",
+    "wanted": "{slot}, the slicer asked for {material}",
     "all": "All",
     "search": "Search",
     "sortMatch": "Best match first",
@@ -98,7 +99,8 @@
     "needsWithLength": "needs {grams} (~{metres} m)",
     "printed": "{grams} printed",
     "tooLittle": "not enough left",
-    "tight": "cutting it close"
+    "tight": "cutting it close",
+    "tooLittleAlone": "not enough on its own"
   },
   "printStatus": {
     "running": "running",

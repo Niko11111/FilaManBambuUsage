@@ -18,7 +18,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:  # imported for annotations only
-    from collections.abc import Iterable, Sequence
+    from collections.abc import Collection, Iterable, Sequence
 
     from .threemf import FilamentInfo
 
@@ -224,6 +224,93 @@ def split_share(
     return (at - start) / (end - start)
 
 
+def is_ams_slot(slot: str) -> bool:
+    """Whether *slot* names a tray of an AMS or an AMS HT.
+
+    The printer's tray number is translated without judgement elsewhere, so a
+    value that is no tray at all comes out as a slot nobody has ("63-2" for
+    254). Only a real tray can be a filament backup.
+
+    >>> is_ams_slot("0-2"), is_ams_slot("128-0"), is_ams_slot("63-2")
+    (True, True, False)
+    """
+    unit, _, tray = slot.partition("-")
+    if not (unit.isdigit() and tray.isdigit()):
+        return False
+    unit_id, tray_id = int(unit), int(tray)
+    if AMS_HT_FIRST_ID <= unit_id < AMS_HT_FIRST_ID + AMS_HT_UNIT_COUNT:
+        return tray_id == AMS_HT_TRAY_ID
+    return unit_id < FOUR_TRAY_UNIT_COUNT and tray_id < TRAYS_PER_AMS
+
+
+def refilled_row(
+    open_rows: Sequence[tuple[int, str | None, bool]],
+    active_slot: str | None,
+    empty_slots: Collection[str],
+) -> int | None:
+    """Which filament row the printer's filament backup carried on elsewhere.
+
+    Bambu's AMS backup (auto refill) continues a print from another tray holding
+    the same filament once the mapped tray runs empty. The row keeps the slot
+    that ran out, while the printer draws from a slot the print never named.
+
+    *open_rows* are (row id, slot_index, had a spool) of every row still
+    drawing, meaning neither booked nor closed off by a split. The answer is
+    that row's id when exactly one row with a spool sits in an empty slot and
+    the printer draws from an AMS tray none of the rows names; None otherwise.
+
+    Each condition keeps a case out that would otherwise be split wrongly:
+
+    * A multicolour print changes trays all the time, but among its own slots.
+    * The external holder and anything that is no tray (tray_now 254, 255) are
+      never a backup.
+    * A row that never had a spool cannot have run out; its slot is empty
+      because nobody assigned one.
+    * A row without a slot may be the one being drawn from, so no slot can be
+      called foreign while one exists.
+    * Two rows run empty at once cannot be told apart.
+    """
+    if active_slot is None or not is_ams_slot(active_slot):
+        return None
+    if any(slot is None or slot == active_slot for _, slot, _ in open_rows):
+        return None
+
+    ran_out = [
+        row_id for row_id, slot, had_spool in open_rows if had_spool and slot in empty_slots
+    ]
+    return ran_out[0] if len(ran_out) == 1 else None
+
+
+def share_within(
+    from_fraction: float | None,
+    to_fraction: float | None,
+    share: float,
+) -> float:
+    """What part of a row's own span the print had covered at *share*.
+
+    *share* is how far the print got with this filament, over the whole print.
+    A row split by a swap or a filament backup covers only (from, to) of it, and
+    its amount was narrowed to that span, so the whole-print share applied to
+    it directly would charge the first part too little and the second part too
+    much. A row covering the whole print, both ends None, gets *share* back.
+
+    >>> share_within(None, None, 0.6)
+    0.6
+    >>> share_within(None, 0.4, 0.6), share_within(0.5, None, 0.75)
+    (1.0, 0.5)
+    """
+    start = 0.0 if from_fraction is None else float(from_fraction)
+    end = 1.0 if to_fraction is None else float(to_fraction)
+    if end <= start:
+        return 0.0
+    return _clamp_share((share - start) / (end - start))
+
+
+def _clamp_share(share: float) -> float:
+    """*share* pulled into 0 to 1, so no row is charged more than it holds."""
+    return min(max(share, 0.0), 1.0)
+
+
 def share_at_layer(curve: list[float] | None, layer: int | None) -> float | None:
     """How much of a filament had been used once *layer* was done.
 
@@ -258,7 +345,7 @@ def booking_factor(*, was_stopped: bool, completed_fraction: float | None) -> fl
     if completed_fraction is None:
         return 0.0
 
-    return min(max(float(completed_fraction), 0.0), 1.0)
+    return _clamp_share(float(completed_fraction))
 
 
 def print_cost(rows: Iterable[Any], prices: dict[int, float]) -> float | None:
