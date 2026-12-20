@@ -10,7 +10,7 @@ Enforced by tools/check_architecture.py.
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, Field
 
@@ -81,6 +81,11 @@ class PrinterStatus(BaseModel):
     # FilaMan's name for each slot, by slot_index ("AMS 1 - Slot 3").
     slot_names: dict[str, str] = {}
     last_error: str | None = None
+    # The same as a code the page says in its own language, and the file it is
+    # about. None for an error kept before there were codes: the page then
+    # shows last_error as it is.
+    last_error_code: str | None = None
+    last_error_subject: str | None = None
     # When the listener last wrote this row. A row that stops being refreshed is
     # how a dead tracker becomes visible from the page.
     updated_at: UtcDatetime | None = None
@@ -166,6 +171,64 @@ class CorrectUsageRequest(BaseModel):
     """Override the booked amount for one filament row."""
 
     grams: float = Field(ge=0, le=MAX_CORRECTION_GRAMS, allow_inf_nan=False)
+
+
+class FillRequest(BaseModel):
+    """Fill a print recorded without its 3MF in from an earlier print.
+
+    Without *confirm* nothing is written and the answer is a preview, so
+    the page can show which spools it would go to and why the source might not
+    fit. *finished* is needed only where the print's end was not recorded.
+    """
+
+    from_print_id: int = Field(ge=1, le=MAX_DATABASE_ID)
+    confirm: bool = False
+    finished: bool | None = None
+    book: bool = True
+
+
+class FillFilament(BaseModel):
+    """One filament as filling a print in would write it."""
+
+    filament_id: int
+    material: str | None = None
+    color_hex: str | None = None
+    grams: float | None = None
+    slot_index: str | None = None
+    spool_id: int | None = None
+
+
+class FillAnswer(BaseModel):
+    """What filling a print in would write, or, once confirmed, what it booked.
+
+    *warnings* are codes the page translates: "plate", "layers", "filaments".
+    *ended_as* None means the page has to ask whether the print finished.
+    *filled* says whether anything was written; *booked* is the grams per
+    spool, empty where the print was filled in but not booked. *not_booked*
+    says why, where booking was asked for and nothing was: "noSpool" when no
+    row has a spool, "shareUnknown" when a stopped print's share is unknown,
+    "bookingFailed" when FilaMan refused it and the print carries the reason.
+    """
+
+    ended_as: str | None = None
+    warnings: list[str] = Field(default_factory=list)
+    filaments: list[FillFilament] = Field(default_factory=list)
+    filled: bool = False
+    booked: dict[int, float] = Field(default_factory=dict)
+    not_booked: Literal["noSpool", "shareUnknown", "bookingFailed"] | None = None
+
+
+class FillCandidate(BaseModel):
+    """An earlier print of the same file, offered as the source of the numbers."""
+
+    print_id: int
+    started_at: UtcDatetime
+    status: str
+    layer_count: int | None = None
+    grams: float | None = None
+    warnings: list[str] = Field(default_factory=list)
+    # Shown beside it, so the print can be told apart from the others by sight.
+    has_thumbnail: bool = False
 
 
 class HealthResponse(BaseModel):

@@ -29,6 +29,10 @@ SCRIPT_KEY_PATTERN = re.compile(r"'([a-z][a-zA-Z0-9]*(?:\.[a-zA-Z0-9]+)+)'")
 # Error codes the backend hands out for the page to translate.
 ERROR_CODE_PATTERN = re.compile(r'"code":\s*"([^"]+)"')
 
+# The codes a printer's last error is kept under, see tracker.note_error.
+PRINTER_ERROR_PATTERN = re.compile(r'^ERROR_[A-Z_]+ = "([a-zA-Z]+)"$', re.MULTILINE)
+PRINTER_ERROR_MODULES = ("threemf.py", "tracker.py")
+
 
 def load(language: str) -> dict:
     return json.loads((LOCALES_DIR / f"{language}.json").read_text(encoding="utf-8"))
@@ -123,6 +127,16 @@ class UsageTest(unittest.TestCase):
 
     def test_every_error_code_the_backend_emits_exists(self):
         self.assertEqual(self.codes - self.reference, set())
+
+    def test_every_printer_error_code_has_a_text_on_the_page(self):
+        codes = set()
+        for name in PRINTER_ERROR_MODULES:
+            codes |= set(PRINTER_ERROR_PATTERN.findall((PACKAGE_DIR / name).read_text(encoding="utf-8")))
+        keys = {f"status.error.{code}" for code in codes}
+
+        self.assertGreater(len(codes), 1)
+        self.assertEqual(keys - self.reference, set())
+        self.assertEqual(keys - self.used, set())
 
     def test_no_key_is_defined_but_unused(self):
         # Dead keys are dead code, and translators pay for them.

@@ -34,14 +34,25 @@ import asyncio
 import contextlib
 import logging
 import re
+import tempfile
 from pathlib import Path
-from typing import Literal
+from typing import BinaryIO, Literal
 
 from app.api.deps import DBSession, RequirePermission, require_auth
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    Response,
+    UploadFile,
+    status,
+)
 from sqlalchemy.exc import SQLAlchemyError
 
-from . import __version__, filaman, models, schemas, service, settings, store, views
+from . import __version__, filaman, filling, models, schemas, service, settings, store, views
 
 logger = logging.getLogger(__name__)
 
@@ -97,6 +108,18 @@ THUMBNAIL_FALLBACK_MIME = "image/png"
 
 # A preview never changes once stored, so it may be cached for a day.
 THUMBNAIL_CACHE_SECONDS = 86400
+
+# An uploaded 3MF is read in blocks of this size so a large one never sits in
+# memory whole. The bound is the one FilaMan's own nginx puts on /api/v1
+# (client_max_body_size 100m in nginx.conf, FilaMan 3.14): a larger body never
+# reaches this route, and a higher bound here would only promise what nginx
+# refuses. A sliced plate is a few MB.
+MAX_UPLOAD_MB = 100
+MAX_UPLOAD_BYTES = MAX_UPLOAD_MB * 1024 * 1024
+UPLOAD_BLOCK_BYTES = 1024 * 1024
+# The page's dictionary names this refusal under errors.fill, beside the ones
+# filling.FillError carries.
+FILL_TOO_LARGE = "tooLarge"
 
 # Set once the plugin's tables have been ensured in this worker. The lock keeps
 # concurrent first requests from racing each other into create_all.
@@ -471,3 +494,126 @@ async def spend_print(print_id: int, db: DBSession) -> dict[int, float]:
     except SQLAlchemyError as exc:
         await db.rollback()
         raise _database_unavailable(exc) from exc
+
+
+@router.get(
+    "/print/{print_id}/fill-sources",
+    response_model=list[schemas.FillCandidate],
+    dependencies=[Depends(require_auth), Depends(ensure_ready)],
+)
+async def fill_sources(print_id: int, db: DBSession) -> list[schemas.FillCandidate]:
+    """Earlier prints of the same file, to fill a print without its 3MF in from."""
+    try:
+        candidates = await views.fill_candidates(db, print_id)
+    except SQLAlchemyError as exc:
+        raise _database_unavailable(exc) from exc
+    if candidates is None:
+        raise _not_found()
+    return candidates
+
+
+@admin_router.post(
+    "/print/{print_id}/fill",
+    response_model=schemas.FillAnswer,
+    dependencies=[RequirePermission(CONSUMPTION_PERMISSION), Depends(ensure_ready)],
+)
+async def fill_from_print(
+    print_id: int, body: schemas.FillRequest, db: DBSession
+) -> schemas.FillAnswer:
+    """Fill a print without its 3MF in from an earlier print, or preview that."""
+    choice = filling.FillChoice(confirm=body.confirm, finished=body.finished, book=body.book)
+    try:
+        metadata = await filling.earlier_print_as_source(db, print_id, body.from_print_id)
+        return await filling.answer_fill(db, print_id, metadata, choice)
+    except filling.FillError as exc:
+        raise _fill_refused(exc.code, exc) from exc
+    except service.UsageError as exc:
+        raise _booking_failed(exc) from exc
+    except SQLAlchemyError as exc:
+        await db.rollback()
+        raise _database_unavailable(exc) from exc
+
+
+@admin_router.post(
+    "/print/{print_id}/fill-upload",
+    response_model=schemas.FillAnswer,
+    dependencies=[RequirePermission(CONSUMPTION_PERMISSION), Depends(ensure_ready)],
+)
+async def fill_from_upload(
+    print_id: int,
+    db: DBSession,
+    file: UploadFile = File(...),
+    confirm: bool = Form(False),
+    finished: bool | None = Form(None),
+    book: bool = Form(True),
+) -> schemas.FillAnswer:
+    """Fill a print without its 3MF in from an uploaded one, or preview that.
+
+    The page sends the file again with the confirmation, so nothing has to be
+    kept between the two requests. By the time this runs the server has the
+    whole body already; the size is checked before it is read any further.
+
+    Six parameters, one over the limit: FastAPI reads each form field from a
+    parameter of its own, and they are the fields of filling.FillChoice.
+    """
+    if file.size is not None and file.size > MAX_UPLOAD_BYTES:
+        raise _fill_refused(FILL_TOO_LARGE, f"the file is larger than {MAX_UPLOAD_MB} MB")
+
+    choice = filling.FillChoice(confirm=confirm, finished=finished, book=book)
+    try:
+        with tempfile.TemporaryDirectory() as directory:
+            archive = Path(directory) / "upload.3mf"
+            await asyncio.to_thread(_copy_upload, file.file, archive)
+            metadata = await asyncio.to_thread(filling.upload_as_source, archive)
+        return await filling.answer_fill(db, print_id, metadata, choice)
+    except _UploadTooLarge as exc:
+        raise _fill_refused(FILL_TOO_LARGE, str(exc)) from exc
+    except filling.FillError as exc:
+        raise _fill_refused(exc.code, exc) from exc
+    except service.UsageError as exc:
+        raise _booking_failed(exc) from exc
+    except OSError as exc:
+        logger.warning("bambu_usage: keeping an uploaded 3MF failed: %s", exc)
+        raise _fill_refused(filling.FILL_UNREADABLE, exc) from exc
+    except SQLAlchemyError as exc:
+        await db.rollback()
+        raise _database_unavailable(exc) from exc
+
+
+class _UploadTooLarge(ValueError):
+    """An upload ran past MAX_UPLOAD_BYTES although its declared size did not."""
+
+
+def _copy_upload(source: BinaryIO, target: Path) -> None:
+    """Copy an uploaded file to *target* in blocks, stopping past the limit.
+
+    Run in a thread: writing a few hundred megabytes in the event loop would
+    stall every other request of this worker meanwhile.
+    """
+    written = 0
+    with target.open("wb") as handle:
+        while block := source.read(UPLOAD_BLOCK_BYTES):
+            written += len(block)
+            if written > MAX_UPLOAD_BYTES:
+                raise _UploadTooLarge(f"the file is larger than {MAX_UPLOAD_MB} MB")
+            handle.write(block)
+
+
+# What the page translates each refusal of a fill as. Written out in full rather
+# than built from the code, so the dictionary test sees every one of them.
+FILL_ERROR_DETAILS = {
+    filling.FILL_NOT_A_SOURCE: {"code": "errors.fill.notASource"},
+    filling.FILL_NO_ESTIMATE: {"code": "errors.fill.noEstimate"},
+    filling.FILL_UNREADABLE: {"code": "errors.fill.unreadable"},
+    filling.FILL_NOT_FILLABLE: {"code": "errors.fill.notFillable"},
+    filling.FILL_STILL_RUNNING: {"code": "errors.fill.stillRunning"},
+    filling.FILL_END_UNKNOWN: {"code": "errors.fill.endUnknown"},
+    filling.FILL_FILLED_MEANWHILE: {"code": "errors.fill.filledMeanwhile"},
+    FILL_TOO_LARGE: {"code": "errors.fill.tooLarge"},
+}
+
+
+def _fill_refused(code: str, exc: Exception | str) -> HTTPException:
+    """A refused fill, with the code that tells the person what to do about it."""
+    known = FILL_ERROR_DETAILS.get(code, {"code": "errors.bookingFailed"})
+    return HTTPException(status.HTTP_409_CONFLICT, detail={**known, "message": str(exc)})

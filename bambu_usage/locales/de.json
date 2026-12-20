@@ -21,7 +21,20 @@
     "lastError": "Letzter Fehler",
     "updated": "Stand {time}",
     "notMounted": "nicht eingehängt",
-    "needsRestart": "Das Plugin ist installiert, aber seine Endpunkte antworten noch nicht. Starte FilaMan einmal neu, danach ist alles da."
+    "needsRestart": "Das Plugin ist installiert, aber seine Endpunkte antworten noch nicht. Starte FilaMan einmal neu, danach ist alles da.",
+    "error": {
+      "internalStorage": "„{file}“ wurde aus dem internen Speicher des Druckers gestartet, und den gibt der Drucker nicht heraus. Trag den Verbrauch mit „Verbrauch nachtragen“ nach.",
+      "notFound": "„{file}“ lag auch nach mehreren Versuchen nicht auf dem Drucker. Trag den Verbrauch mit „Verbrauch nachtragen“ nach.",
+      "printerFetchFailed": "„{file}“ ließ sich nicht vom Drucker laden. Ist er im Netz erreichbar und der Zugangscode richtig?",
+      "downloadFailed": "Die Datei dieses Drucks ließ sich nicht aus der Cloud laden.",
+      "notHttp": "Der Drucker hat für diesen Druck eine Adresse gemeldet, von der das Plugin nichts lädt.",
+      "tooLarge": "Die Datei dieses Drucks ist zu groß, um sie zu laden.",
+      "unreadable": "Die Datei dieses Drucks ließ sich nicht als 3MF lesen.",
+      "badName": "Der Drucker hat für diesen Druck keinen gültigen Dateinamen gemeldet.",
+      "reportFailed": "Eine Meldung des Druckers ließ sich nicht verarbeiten. Einzelheiten unter Hilfe und Diagnose.",
+      "assignmentFailed": "Die Spulenzuordnung ließ sich nicht prüfen. Einzelheiten unter Hilfe und Diagnose.",
+      "startFailed": "Die Verbindung zum Drucker ließ sich nicht aufbauen. Einzelheiten unter Hilfe und Diagnose."
+    }
   },
   "history": {
     "heading": "Drucke",
@@ -129,7 +142,17 @@
     "notFound": "Nicht gefunden",
     "bookingFailed": "Die Buchung war nicht möglich",
     "generic": "Das hat nicht geklappt",
-    "spoolsUnavailable": "Die Spulenliste konnte nicht aus FilaMan geladen werden"
+    "spoolsUnavailable": "Die Spulenliste konnte nicht aus FilaMan geladen werden",
+    "fill": {
+      "notASource": "Dieser Druck kann hier nicht als Quelle dienen.",
+      "noEstimate": "Die Quelle enthält keine Filament-Schätzung. In Bambu Studio die Platte zuerst slicen und dann mit Export plate sliced file exportieren.",
+      "unreadable": "Die Datei ließ sich nicht als 3MF lesen.",
+      "notFillable": "Dieser Druck hat seine Zahlen schon.",
+      "stillRunning": "Der Druck läuft noch. Trage den Verbrauch nach, wenn er zu Ende ist.",
+      "endUnknown": "Gib an, ob der Druck fertig geworden ist.",
+      "filledMeanwhile": "Dieser Druck wurde inzwischen in einem anderen Fenster nachgetragen. Die Liste ist wieder aktuell.",
+      "tooLarge": "Die Datei ist größer als 100 MB."
+    }
   },
   "diagnostics": {
     "button": "Diagnose zu diesem Druck",
@@ -146,5 +169,35 @@
     "fits": "{count} Zeichen, passt in eine Discord-Nachricht",
     "tooLong": "{count} Zeichen, zu lang für eine Discord-Nachricht. Besser die Datei herunterladen und anhängen.",
     "loadFailed": "Der Diagnose-Text ließ sich nicht laden."
+  },
+  "fill": {
+    "button": "Verbrauch nachtragen",
+    "heading": "Verbrauch dieses Drucks nachtragen",
+    "explain": "Der Drucker hat die Datei dieses Drucks nicht herausgegeben, deshalb wurde nichts gebucht. Nimm die Zahlen von einem früheren Druck derselben Datei oder lade die Datei hoch.",
+    "earlierHeading": "Wie ein früherer Druck",
+    "earlierNone": "Kein früherer Druck dieser Datei mit Schätzung.",
+    "take": "Diese Zahlen nehmen",
+    "mayDiffer": "weicht ab",
+    "uploadHeading": "Datei hochladen",
+    "uploadHint": "In Bambu Studio das Projekt öffnen und Datei, Exportieren, Export plate sliced file wählen.",
+    "chooseFile": "Datei auswählen",
+    "reading": "Wird gelesen ...",
+    "previewHeading": "Das wird nachgetragen",
+    "noSpool": "keine Spule in diesem Slot, danach zuordnen",
+    "endQuestion": "Das Plugin weiß nicht, wie dieser Druck geendet hat. Ist er fertig geworden?",
+    "endFinished": "Ja, fertig gedruckt",
+    "endStopped": "Nein, abgebrochen. Ich trage die Mengen von Hand ein",
+    "confirm": "Nachtragen",
+    "confirmAnyway": "Trotzdem nachtragen",
+    "warning": {
+      "plate": "Das ist eine andere Platte als die, die der Drucker gedruckt hat.",
+      "layers": "Die Zahl der Layer weicht von dem ab, was der Drucker gemeldet hat.",
+      "filaments": "Der Drucker hat ein Filament benutzt, das in dieser Quelle fehlt."
+    },
+    "notBooked": "Nachgetragen, aber nicht gebucht: Wie weit der Druck kam, ist unbekannt. Trag die Menge je Filament von Hand ein.",
+    "notBookedNoSpool": "Nachgetragen, aber nicht gebucht: Für seine Slots ist keine Spule bekannt. Wähle die Spulen im Verlauf.",
+    "spoolsNow": "Die Spulen sind die, die jetzt in diesen Slots stecken. Hast du seit dem Druck eine getauscht, wähle danach im Verlauf die richtige.",
+    "reprintHint": "So passiert es: Mit dem Knopf zum erneuten Drucken auf der Karte nach einem fertigen Druck nimmt der Drucker die Datei aus seinem internen Speicher, und den gibt er nicht heraus. Startest du denselben Druck aus der Dateiliste der SD-Karte, wird er von selbst gebucht.",
+    "notBookedFailed": "Nachgetragen, aber die Buchung ist fehlgeschlagen. Der Grund steht am Druck im Verlauf."
   }
 }

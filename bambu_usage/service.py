@@ -149,7 +149,7 @@ async def start_print(
     await store.add_filament_rows(
         db,
         print_id,
-        await _build_filament_rows(
+        await build_filament_rows(
             db, printer_id, metadata, (ams_mapping, ams_mapping2), tray_tags or {}
         ),
     )
@@ -161,7 +161,7 @@ async def start_print(
     return print_id
 
 
-async def _build_filament_rows(
+async def build_filament_rows(
     db: AsyncSession,
     printer_id: int,
     metadata: PrintMetadata,
@@ -262,6 +262,7 @@ async def finish_print(
     completed_fraction: float | None = None,
     stopped_at_layer: int | None = None,
     printer_error_code: int | None = None,
+    total_layers: int | None = None,
 ) -> None:
     """Close a print and book it if the settings allow.
 
@@ -273,7 +274,8 @@ async def finish_print(
     the mapping was never seen, and one whose 3MF could not be fetched, where
     there are no amounts at all. Relabelling either as a normal finish would
     hide the very thing the history is meant to show. See docs/01_Design.md
-    section 7.
+    section 7. How it ended is kept all the same, in ``ended_as``, because
+    filling one in afterwards has to know, see filling.py.
     """
     from . import store
     from .models import STATUS_FINISHED, UNBOOKABLE_STATUSES
@@ -283,22 +285,21 @@ async def finish_print(
         raise UsageError(f"print {print_id} does not exist")
 
     moment = finished_at or datetime.now(timezone.utc)
-
-    if record.status in UNBOOKABLE_STATUSES:
-        await store.set_print_status(db, print_id, record.status, finished_at=moment)
-        await db.commit()
-        return
+    bookable = record.status not in UNBOOKABLE_STATUSES
 
     await store.set_print_status(
         db,
         print_id,
-        status,
+        status if bookable else record.status,
         finished_at=moment,
         completed_fraction=completed_fraction,
         stopped_at_layer=stopped_at_layer,
         printer_error_code=printer_error_code,
     )
+    await store.record_end(db, print_id, status, total_layers)
     await db.commit()
+    if not bookable:
+        return
 
     if not rules.should_spend(
         finished_normally=status == STATUS_FINISHED,
@@ -368,7 +369,14 @@ async def spend_print(db: AsyncSession, print_id: int) -> dict[int, float]:
         (row.spool_id, rules.share_of(row, share_for(row))) for row in pending
     )
 
-    moment = record.finished_at or datetime.now(timezone.utc)
+    # Booked under the time of booking, not the end of the print. FilaMan folds
+    # a consumption into the newest one of the same source on that spool when
+    # that one lies no more than five minutes before it, and checks only that
+    # bound: a print booked a day late, by hand or filled in, was folded into
+    # whatever had been booked since and moved its date back by a day
+    # (spool_service._get_aggregatable_consumption_event, FilaMan 3.14). At the
+    # end of a print the two times are the same anyway.
+    moment = datetime.now(timezone.utc)
     booked: dict[int, float] = {}
     failures: list[str] = []
 

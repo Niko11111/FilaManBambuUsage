@@ -150,6 +150,18 @@ the printers only, no code taken.
 | `brtc://emmc/<name>` is a dispatch to internal storage, and the H2D keeps a copy in `/cache/` | `print_storage.py`, `REASON_INTERNAL_STORAGE`, `_PROBE_DIRECTORIES` |
 | A 3MF is looked for in `/` first, where A1 and P1 uploads land, then `/cache/` | `print_storage.py`, `_PROBE_DIRECTORIES`, `ftp_probe_paths()` |
 
+## 3d. Ideas from HaspelSync
+
+`Rdiger-36/HaspelSync`, read as of 2026-12-20 (commit `ab788c9`), **GPL-3.0**.
+This plugin is MIT, so nothing of its code is taken over: only what it found
+out, reimplemented here.
+
+| Claim | Location there | Here |
+|---|---|---|
+| A print whose sliced file the printer does not serve can be filled in from the file exported in Bambu Studio and uploaded, checked against plate and layer count first, with a second click where it does not fit | `src/gcode.js`, `judgeUploadedSlicedFile`; route `POST /api/print/{printerId}/slicedfile` (`src/routes.js`) | `late_booking.py`, `service.fill_print`, 1.2.0 |
+| The sliced file is looked for up to three times, 30 s apart, because a printer may still be writing it when the job is reported | CHANGELOG, issue #179 | `tracker.FETCH_ATTEMPTS`, 1.2.0 |
+| After a start a P2S keeps reporting the previous job's last `layer_num` for some seconds | `src/mqtt.js`, lines 803-858 | not taken over: not seen on the X1C yet, and `mc_percent` may be just as stale there. Wants a log of a print cancelled in PREPARE first |
+
 ## 3c. Evidence from diagnostics reports and the Bambu Lab driver
 
 Facts the plugin's own diagnostics text brought back from a user's H2C (two AMS

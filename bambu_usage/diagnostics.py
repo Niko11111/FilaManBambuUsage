@@ -81,6 +81,7 @@ class PrinterFacts:
     connected: bool
     tracking_enabled: bool
     last_error: str | None = None
+    last_error_code: str | None = None
 
 
 @dataclass(frozen=True)
@@ -283,7 +284,10 @@ def _printer_lines(printer: PrinterFacts, snapshot: dict[str, Any] | None) -> li
         f"  {state}, {tracking}",
     ]
     lines.extend(_layout_lines(snapshot, "  "))
-    lines.append(_row("  ", "Last error", printer.last_error or "none"))
+    error = printer.last_error or "none"
+    if printer.last_error and printer.last_error_code:
+        error = f"{error} [{printer.last_error_code}]"
+    lines.append(_row("  ", "Last error", error))
     return lines
 
 

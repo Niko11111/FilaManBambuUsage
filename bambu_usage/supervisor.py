@@ -311,7 +311,7 @@ async def _plugin_switched_on(db: AsyncSession) -> bool:
 
 async def _add_listener(printer: Any) -> None:
     """Start one listener. A printer that refuses must not stop the others."""
-    from .tracker import PrinterListener
+    from .tracker import ERROR_START_FAILED, PrinterListener
 
     listener = PrinterListener(
         printer_id=printer.printer_id,
@@ -327,7 +327,7 @@ async def _add_listener(printer: Any) -> None:
         await listener.start()
     except Exception as exc:
         logger.exception("printer %s: listener could not be started", printer.printer_id)
-        listener.last_error = str(exc)
+        listener.note_error(exc, ERROR_START_FAILED)
         with contextlib.suppress(Exception):
             await listener.publish_status()
         return

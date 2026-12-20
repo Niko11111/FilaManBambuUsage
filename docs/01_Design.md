@@ -339,8 +339,9 @@ Each of these needs defined behaviour. Quietly doing nothing is not behaviour.
 | **Every** slot without an assignment, on every print | Not a fault of this plugin and not repairable by it. FilaMan can only record an assignment once the printer has accepted it, and one such attempt was refused on the test instance; what it depends on is not established, see `05_Research_Sources.md`. The history stays usable: assign by hand, book, done. |
 | External spool, `slot_index` `"255-254"` | Treated like any other slot. FilaMan keeps it as a regular slot. |
 | Print aborted or failed | Do not deduct. Record the status, offer correction. |
-| Stopped by a person against stopped by a fault | A fault leaves a code behind in `print_error` or `mc_print_error_code`, a print somebody cancelled does not. **This reading is an assumption**, taken from how the reports are commonly understood and not verified against a printer, so the code is stored with the print: the first real fault shows whether the rule stands the right way round. |
-| 3MF unavailable (FTPS fails, file deleted) | Record the print with its file name and no consumption, status "3mf missing". Never drop it silently, or the print disappears without trace. |
+| Stopped by a person against stopped by a fault | A fault leaves a code behind in `print_error` or `mc_print_error_code`, a print somebody cancelled does not, or only `0300400C`: an X1C left exactly that after a cancel on its display (print #51, 2026-12-19), and from 1.2.0 it counts as cancelled (`report.is_fault`). **The rest of this reading is an assumption**, taken from how the reports are commonly understood, so the code is stored with the print: the first real fault shows whether the rule stands the right way round. |
+| 3MF unavailable (FTPS fails, file deleted) | Asked for three times, 30 s apart, where the printer answered but had the file nowhere, because a printer writes the file a moment after it reports the job (`tracker.FETCH_ATTEMPTS`, `threemf.ThreeMFNotFoundError`). A refused connection, a cloud link or the internal storage is not asked again: a wait does not mend them, and the print would stay unrecorded meanwhile. Then record the print with its file name and no consumption, status "3mf missing". Never drop it silently, or the print disappears without trace. How it ended is kept in `ended_as`, its status stays. See the next row. |
+| A print without its 3MF has ended (from 1.2.0) | It can be **filled in by hand**, from one of two sources: an earlier print of the same file on the same printer (on an X1C such a print comes from the button that prints the last job again, which runs `file:///userdata/project_file.gcode.3mf` out of the internal storage; the same file started from the SD card's list ran as `file:///sdcard/cache/...` and was fetched normally, prints #50 and #53, 2026-12-19/20), or the 3MF itself, exported in Bambu Studio ("Export plate sliced file") and uploaded. Either is read into the same `PrintMetadata` a fetched 3MF gives, and the rows are built through the normal path against the mapping kept in `start_report`, so the slots are the ones the print really used. A **preview** comes first, with the spools it would go to and where the source contradicts what the printer said: another plate, another layer count, a mapped filament the source lacks (`late_booking.mismatches`). A contradiction is named, never a refusal; a field one side does not know is none. Confirmed, the print takes the status it ended with and is booked like any other, a stopped one at its share. Every booking goes to FilaMan under the time it is made, not the end of the print: FilaMan folds a consumption into a later one of the same source on the same spool and moves its date back otherwise (seen with #50 and #53 on 2026-12-20). One that ended before 1.2.0 has no `ended_as`, so the page asks: finished books in full, stopped is filled in but not booked, because its share is unknown (`rules.booking_factor`). Filling in is conditional on the status still being `no_3mf`, so two tabs cannot both add rows. The idea comes from HaspelSync, reimplemented, see `05_Research_Sources.md`. |
 | Printer offline or MQTT drops | The listener reports its state on the page and reconnects with backoff. Other printers keep running. |
 | Plugin starts mid print | If the print is already recorded under its `subtask_id` (FilaMan restarted, or the plugin was switched off and on), the new listener takes it over and books it at its end as usual. Otherwise the beginning was missed and the mapping is unknown. The print is recorded as "incomplete" from the next state onwards and is not deducted. |
 | Print ended while nobody listened (plugin switched off, FilaMan restarting) | The first report a new listener gets already says FINISH or FAILED. If a print recorded under that report's `subtask_id` is still open, it is closed with that outcome and booked by the usual rules: the filament was used either way. Its end time is when the plugin heard of it. A job never recorded, or one closed long ago, is left alone. |
@@ -710,6 +711,10 @@ Two rules follow for the code:
 - The API returns **stable error codes**, not prose, so the page can translate
   them. An English fallback message travels alongside so that a raw `curl` stays
   readable.
+- The same holds for the **last error of a printer**: the tracker keeps a code
+  and the file it is about next to the English message. The page says the code
+  in the selected language and keeps the English text as the line's tooltip and
+  in the diagnostics, which is what a bug report needs.
 
 ## 10. Stages
 
@@ -758,8 +763,10 @@ a spool swapped mid print. What is still missing from the counterpart to
 | `threemf.py` | fetching and reading the 3MF, purely functional | no | no |
 | `rules.py` | the arithmetic of consumption, purely functional | no | no |
 | `service.py` | the booking path: recording a print, resolving slots, deducting | no | no |
+| `filling.py` | filling in by hand a print recorded without its 3MF, from 1.2.0: preview, then rows and booking through `service.py` | no | no |
 | `views.py` | turning stored rows into what the page shows | no | no |
 | `diagnostics.py` | what of a start report is kept, and the diagnostics text built from it, purely functional | no | no |
+| `late_booking.py` | what a source offers a print recorded without its 3MF, and whether it fits, purely functional | no | no |
 | `filaman.py` | the only module that reads FilaMan's own models and services | no | no |
 | `store.py` | the queries on the plugin's own tables | no | no |
 | `models.py` | the plugin's tables and their lifecycle | no | no |
@@ -774,8 +781,8 @@ started is a question about worker processes and lock files, and what a report
 means is a question about printers. One file answering both could not be
 described in a sentence.
 
-**Four of these are pure**, and that is the point of them. `report.py`,
-`rules.py`, `threemf.py` and `diagnostics.py` decide things without a database, a printer or
+**Five of these are pure**, and that is the point of them. `report.py`,
+`rules.py`, `threemf.py`, `diagnostics.py` and `late_booking.py` decide things without a database, a printer or
 FilaMan, which is why they carry most of the tests and why the tests need no
 setup at all. Everything that opens a session or a socket is somewhere else.
 
@@ -793,7 +800,8 @@ the database takes an `AsyncSession` as its first argument. The router hands
 down the session from FilaMan's `DBSession` dependency, the listeners open one
 through `filaman.session_scope()`.
 
-**The commits live in `service.py`, and that is forced.**
+**The commits live in `service.py`, and in `filling.py` for filling in by hand,
+and that is forced.**
 `SpoolService.record_consumption()` commits the session itself, on every path
 through it, so nothing above it can own a transaction that spans a booking. The
 consequences are worked out where they matter:
@@ -801,6 +809,8 @@ consequences are worked out where they matter:
 - A print is committed when it starts, so it survives a restart in the middle.
 - The end status of a print is committed before anything is booked, so a failed
   booking cannot erase how the print ended.
+- A print filled in by hand gets its rows and status in one commit, guarded by
+  the status still being `no_3mf`, and is booked after that like any other.
 - Inside a booking the filament rows are marked **before** the call, so the mark
   and the booking land in the same commit. A failure rolls back only that
   spool's marks, and everything already committed stays booked and is never

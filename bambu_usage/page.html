@@ -258,9 +258,10 @@
       background: var(--bg-soft);
       object-fit: contain;
     }
-    /* Where no preview was stored the column stays, so every card in the list
-       lines up, but an empty frame this size would read as a broken image. */
-    div.print-preview { border: none; background: none; }
+    /* Where no preview was stored the column keeps its width, so every card in
+       the list lines up, but not its height: an empty frame would read as a
+       broken image, and empty space this tall as a card that failed to load. */
+    div.print-preview { border: none; background: none; height: auto; }
 
     /* A grid column defaults to min-width auto, which lets a wide table push
        past the card instead of scrolling inside it. */
@@ -435,6 +436,12 @@
     input[type="number"] { width: 92px; }
 
     .button {
+      /* inline-flex for the same reason as .badge: an icon in front of the
+         word sits on its baseline otherwise, too high and without a gap. */
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
       font-family: inherit;
       font-size: 0.85rem;
       font-weight: 600;
@@ -452,6 +459,12 @@
       background: transparent;
       color: var(--text);
       border-color: var(--border);
+    }
+    /* The browser's own ring is a blue that belongs to no theme of ours. */
+    .button:focus-visible, .icon-button:focus-visible, .chip:focus-visible,
+    .file-pick:focus-within {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
     }
 
     .check { display: flex; align-items: flex-start; gap: 10px; margin-bottom: 10px; }
@@ -585,7 +598,38 @@
 
     .picker { min-width: min(620px, 78vw); }
     .picker-head { margin-bottom: 12px; }
-    .picker-section { margin-bottom: 14px; }
+    .picker-section { margin-bottom: 22px; }
+    .picker-note {
+      color: var(--text-muted);
+      font-size: 0.82rem;
+      background: var(--bg-soft);
+      border-radius: var(--radius-sm);
+      padding: 10px 12px;
+      margin: -6px 0 22px;
+    }
+    .picker-thumb {
+      width: 56px;
+      height: 56px;
+      flex: none;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
+      background: var(--bg-soft);
+      object-fit: contain;
+    }
+    /* The source the preview below belongs to, so two of the same day can
+       not be mixed up once the preview has opened. */
+    /* On a line of its own under the figures, so flush with them. */
+    .picker-text .badge.fill-differs { margin: 4px 0 0; }
+    .picker-row.chosen { box-shadow: inset 3px 0 0 var(--accent); padding-left: 12px; }
+    .file-pick { position: relative; }
+    /* Hidden by sight only: the input stays focusable and the label opens it. */
+    .file-pick input {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      opacity: 0;
+      pointer-events: none;
+    }
     .picker-label {
       color: var(--text-muted);
       font-size: 0.78rem;
@@ -657,6 +701,8 @@
     @media (max-width: 620px) {
       .print { grid-template-columns: 1fr; }
       .print-preview { width: 100%; height: auto; max-height: 240px; }
+      /* Stacked, there is nothing to line up with, only a gap to leave out. */
+      div.print-preview { display: none; }
     }
   </style>
 </head>
@@ -780,6 +826,7 @@
     <template id="icon-warning"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5 2.5 20.5h19L12 3.5z"/><path d="M12 10v4.2"/><path d="M12 17.5h.01"/></svg></template>
     <template id="icon-diagnostics"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4V3h6v1"/><path d="M8 13h2l1.5-3 2 6 1.5-3h1"/></svg></template>
     <template id="icon-copy"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/></svg></template>
+    <template id="icon-upload"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V4"/><path d="m7 8.5 5-5 5 5"/><path d="M5 20h14"/></svg></template>
     <template id="icon-download"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11"/><path d="m7 10.5 5 5 5-5"/><path d="M5 20h14"/></svg></template>
 
   <div class="overlay" id="overlay" hidden>
@@ -793,6 +840,8 @@
       // Reading goes to the plugin's own mount, writing to /api/v1, because
       // FilaMan's CSRF protection only guards paths below it. See router.py.
       var MOUNT = '/bambu-usage';
+      // What nginx answers a request body over its limit with.
+      var HTTP_PAYLOAD_TOO_LARGE = 413;
       var ADMIN = '/api/v1/plugins/bambu-usage';
 
       // Four, because one of them may be the print that is running and moves
@@ -842,6 +891,7 @@
         end_unseen: 'printStatus.endUnseen'
       };
       var FINISHED_STATUS = 'finished';
+      var NO_3MF_STATUS = 'no_3mf';
       var GOOD_STATUS = { finished: true };
       var BAD_STATUS = { failed: true, cancelled: true };
 
@@ -954,6 +1004,30 @@
           },
           body: JSON.stringify(body)
         }).then(unwrap);
+      }
+
+      function upload(path, form) {
+        // A file goes as multipart, so no Content-Type of our own: the browser
+        // writes it, boundary included. The CSRF header is the same as write's.
+        var token = (document.cookie.split('; ').find(function (entry) {
+          return entry.indexOf('csrf_token=') === 0;
+        }) || '').split('=')[1];
+
+        return fetch(path, {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Accept': 'application/json', 'X-CSRF-Token': token || '' },
+          body: form
+        }).then(function (response) {
+          // A body over FilaMan's nginx limit never reaches the route, and the
+          // page nginx answers with carries no code to translate.
+          if (response.status === HTTP_PAYLOAD_TOO_LARGE) {
+            var failure = new Error(t('errors.fill.tooLarge'));
+            failure.status = response.status;
+            throw failure;
+          }
+          return unwrap(response);
+        });
       }
 
       function put(path, body) {
@@ -1172,7 +1246,10 @@
           }
 
           if (printer.last_error) {
-            row.appendChild(el('span', 'printer-error', t('status.lastError') + ': ' + printer.last_error));
+            var error = el('span', 'printer-error', t('status.lastError') + ': ' + printerError(printer));
+            // The English original stays within reach, for a bug report.
+            error.title = printer.last_error;
+            row.appendChild(error);
           }
 
           target.appendChild(row);
@@ -1415,6 +1492,30 @@
         host.appendChild(line);
       }
 
+      // Codes the tracker reports a failure under, written out for the
+      // dictionary test.
+      var PRINTER_ERRORS = {
+        internalStorage: 'status.error.internalStorage',
+        notFound: 'status.error.notFound',
+        printerFetchFailed: 'status.error.printerFetchFailed',
+        downloadFailed: 'status.error.downloadFailed',
+        notHttp: 'status.error.notHttp',
+        tooLarge: 'status.error.tooLarge',
+        unreadable: 'status.error.unreadable',
+        badName: 'status.error.badName',
+        reportFailed: 'status.error.reportFailed',
+        assignmentFailed: 'status.error.assignmentFailed',
+        startFailed: 'status.error.startFailed'
+      };
+
+      function printerError(printer) {
+        var key = PRINTER_ERRORS[printer.last_error_code];
+        // A code this page does not know yet, or an error kept before there
+        // were codes: the tracker's English text is all there is.
+        if (!key) return printer.last_error;
+        return t(key, { file: printer.last_error_subject || '' });
+      }
+
       function endOfPrint(minutes) {
         return clock(new Date(Date.now() + minutes * 60000));
       }
@@ -1526,6 +1627,15 @@
         badges.appendChild(diagnosticsButton(record));
         if (!isRunning) badges.appendChild(deleteButton(record));
 
+        // A print the printer would not hand the file of has no grams at all.
+        // Once it has ended they can come from an earlier print or the file.
+        if (record.status === NO_3MF_STATUS && record.finished_at) {
+          var fill = withIcon(el('button', 'button ghost', t('fill.button')), 'weight');
+          fill.type = 'button';
+          fill.addEventListener('click', function () { openFill(record); });
+          badges.appendChild(fill);
+        }
+
         if (!isRunning && !record.spent && bookable(record)) {
           var book = el('button', 'button ghost', t('history.book'));
           book.type = 'button';
@@ -1583,6 +1693,243 @@
 
         box.appendChild(actions);
         openOverlay(box);
+      }
+
+      /* ── filling in a print without its 3MF ──────────────────── */
+
+      // Codes the backend names a source by, written out for the dictionary test.
+      var NOT_BOOKED = {
+        noSpool: 'fill.notBookedNoSpool',
+        shareUnknown: 'fill.notBooked',
+        bookingFailed: 'fill.notBookedFailed'
+      };
+      var FILL_WARNINGS = {
+        plate: 'fill.warning.plate',
+        layers: 'fill.warning.layers',
+        filaments: 'fill.warning.filaments'
+      };
+
+      function openFill(record) {
+        // Two sources, one way on: whichever is chosen is previewed first, with
+        // the spools it would go to, and only the second click writes.
+        var box = el('div', 'picker');
+        var head = el('div', 'picker-head');
+        head.appendChild(el('div', 'picker-title', t('fill.heading')));
+        head.appendChild(el('div', 'picker-detail', record.file_name));
+        box.appendChild(head);
+        box.appendChild(el('p', 'confirm-explain', t('fill.explain')));
+        box.appendChild(el('p', 'picker-note', t('fill.reprintHint')));
+
+        var preview = el('div', 'picker-section');
+        var earlier = el('div', 'picker-section');
+        earlier.appendChild(el('div', 'picker-label', t('fill.earlierHeading')));
+        box.appendChild(earlier);
+        box.appendChild(uploadSection(record, preview));
+        box.appendChild(preview);
+        openOverlay(box);
+
+        read(MOUNT + '/print/' + record.id + '/fill-sources').then(function (candidates) {
+          if (!candidates.length) {
+            earlier.appendChild(el('p', 'picker-detail', t('fill.earlierNone')));
+            return;
+          }
+          var list = el('div', 'picker-list');
+          candidates.forEach(function (candidate) {
+            list.appendChild(candidateRow(record, candidate, preview));
+          });
+          earlier.appendChild(list);
+        }).catch(complain);
+      }
+
+      function candidateRow(record, candidate, preview) {
+        var row = el('div', 'picker-row');
+        row.appendChild(candidateThumb(candidate));
+        var text = el('div', 'picker-text');
+        text.appendChild(el('div', 'picker-name',
+          day(candidate.started_at) + ' ' + clock(candidate.started_at)));
+        var details = [grams(candidate.grams)];
+        if (candidate.layer_count) details.push(t('history.layers', { count: candidate.layer_count }));
+        text.appendChild(el('div', 'picker-detail', details.join(' · ')));
+        if (candidate.warnings.length) {
+          var differs = withIcon(el('span', 'badge open fill-differs', t('fill.mayDiffer')), 'warning');
+          differs.title = candidate.warnings.map(function (code) {
+            return t(FILL_WARNINGS[code] || code);
+          }).join(' ');
+          text.appendChild(differs);
+        }
+        row.appendChild(text);
+
+        var button = el('button', 'button ghost', t('fill.take'));
+        button.type = 'button';
+        button.addEventListener('click', function () {
+          markChosen(row);
+          var body = { from_print_id: candidate.print_id };
+          showFillPreview(record, preview, function (choice) {
+            return write(ADMIN + '/print/' + record.id + '/fill', Object.assign({}, body, choice));
+          });
+        });
+        row.appendChild(button);
+        return row;
+      }
+
+      function candidateThumb(candidate) {
+        if (!candidate.has_thumbnail) return el('div', 'picker-thumb');
+        var image = el('img', 'picker-thumb');
+        image.src = MOUNT + '/thumb/' + candidate.print_id;
+        image.alt = t('history.preview');
+        return image;
+      }
+
+      function markChosen(row) {
+        // One source at a time: choosing another, or a file, moves the mark.
+        var dialog = row.closest('.picker');
+        dialog.querySelectorAll('.picker-row.chosen').forEach(function (other) {
+          other.classList.remove('chosen');
+        });
+        if (row.classList.contains('picker-row')) row.classList.add('chosen');
+      }
+
+      function uploadSection(record, preview) {
+        var section = el('div', 'picker-section');
+        section.appendChild(el('div', 'picker-label', t('fill.uploadHeading')));
+        section.appendChild(el('p', 'picker-detail', t('fill.uploadHint')));
+
+        // The browser's own file button is drawn by the system, light grey on
+        // a dark page. A label around the input opens it just the same.
+        var pick = withIcon(el('label', 'button ghost file-pick', t('fill.chooseFile')), 'upload');
+        var input = el('input');
+        input.type = 'file';
+        input.accept = '.3mf';
+        pick.appendChild(input);
+        var chosen = el('span', 'picker-detail');
+        input.addEventListener('change', function () {
+          var file = input.files && input.files[0];
+          if (!file) return;
+          // Emptied, so choosing the same file again after fixing it fires too.
+          input.value = '';
+          chosen.textContent = file.name;
+          markChosen(section);
+          showFillPreview(record, preview, function (choice) {
+            // Sent again with the confirmation, so the server keeps nothing
+            // between the two requests.
+            var form = new FormData();
+            form.append('file', file);
+            Object.keys(choice).forEach(function (key) {
+              if (choice[key] !== null && choice[key] !== undefined) form.append(key, String(choice[key]));
+            });
+            return upload(ADMIN + '/print/' + record.id + '/fill-upload', form);
+          });
+        });
+        var line = el('div', 'row-actions');
+        line.appendChild(pick);
+        line.appendChild(chosen);
+        section.appendChild(line);
+        return section;
+      }
+
+      function showFillPreview(record, preview, send) {
+        clearComplaint();
+        preview.textContent = '';
+        preview.appendChild(el('p', 'picker-detail', t('fill.reading')));
+        // Only the answer to the latest choice may fill the preview: a slow
+        // upload answering after a quick click on an earlier print would put
+        // its own confirm button under the other's mark.
+        var ticket = (preview.fillTicket || 0) + 1;
+        preview.fillTicket = ticket;
+        var current = function () { return preview.fillTicket === ticket; };
+
+        send({ confirm: false }).then(function (answer) {
+          if (!current()) return;
+          preview.textContent = '';
+          preview.appendChild(el('div', 'picker-label', t('fill.previewHeading')));
+          // The spool comes from the slot as it is assigned today; whoever
+          // swapped it since the print has to see that before booking.
+          preview.appendChild(el('p', 'picker-detail', t('fill.spoolsNow')));
+          answer.warnings.forEach(function (code) {
+            preview.appendChild(withIcon(el('p', 'print-problem', t(FILL_WARNINGS[code] || code)), 'warning'));
+          });
+          var list = el('div', 'picker-list');
+          answer.filaments.forEach(function (filament) {
+            filament.printerId = record.printer_id;
+            list.appendChild(fillRow(filament));
+          });
+          preview.appendChild(list);
+          preview.appendChild(fillActions(answer, send));
+        }).catch(function (error) {
+          if (!current()) return;
+          // Inside the window: the page's own message line sits behind it.
+          preview.textContent = '';
+          preview.appendChild(withIcon(el('p', 'print-problem',
+            error && error.message ? error.message : t('errors.generic')), 'warning'));
+        });
+      }
+
+      function fillRow(filament) {
+        var row = el('div', 'picker-row');
+        var swatch = el('div', 'picker-color');
+        var color = normalizeColor(filament.color_hex);
+        if (color) swatch.style.background = '#' + color;
+        row.appendChild(swatch);
+
+        var text = el('div', 'picker-text');
+        text.appendChild(el('div', 'picker-name',
+          (filament.material || '-') + ' · ' + grams(filament.grams)));
+        text.appendChild(el('div', 'picker-detail', slotText(filament) + ' · '
+          + (filament.spool_id === null ? t('fill.noSpool') : spoolName(filament.spool_id))));
+        row.appendChild(text);
+        return row;
+      }
+
+      function fillActions(answer, send) {
+        var actions = el('div', 'picker-section');
+        var choice = { confirm: true, book: true, finished: null };
+
+        // Asked only of a print that ended before the plugin kept its end.
+        if (!answer.ended_as) {
+          actions.appendChild(el('p', 'confirm-explain', t('fill.endQuestion')));
+          var name = 'fill-end';
+          [[true, 'fill.endFinished'], [false, 'fill.endStopped']].forEach(function (pair) {
+            var label = el('label', 'check');
+            var radio = el('input');
+            radio.type = 'radio';
+            radio.name = name;
+            radio.checked = pair[0];
+            radio.addEventListener('change', function () { choice.finished = pair[0]; });
+            label.appendChild(radio);
+            label.appendChild(el('span', null, t(pair[1])));
+            actions.appendChild(label);
+          });
+          choice.finished = true;
+        }
+
+        var bookLabel = el('label', 'check');
+        var book = el('input');
+        book.type = 'checkbox';
+        book.checked = true;
+        book.addEventListener('change', function () { choice.book = book.checked; });
+        bookLabel.appendChild(book);
+        bookLabel.appendChild(el('span', null, t('history.bookNow')));
+        actions.appendChild(bookLabel);
+
+        var row = el('div', 'row-actions');
+        var go = el('button', 'button', t(answer.warnings.length ? 'fill.confirmAnyway' : 'fill.confirm'));
+        go.type = 'button';
+        go.addEventListener('click', function () {
+          closeOverlay();
+          act(go, send(choice).then(function (done) {
+            // Asked to book and nothing was: the server says why.
+            if (done.not_booked) {
+              complain(new Error(t(NOT_BOOKED[done.not_booked] || 'fill.notBooked')));
+            }
+          }, function (error) {
+            // It may have been filled in all the same, by another window or
+            // before the answer got lost, so the card is brought up to date.
+            return loadHistory(true).then(function () { throw error; });
+          }));
+        });
+        row.appendChild(go);
+        actions.appendChild(row);
+        return actions;
       }
 
       function printFacts(record) {

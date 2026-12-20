@@ -131,6 +131,15 @@ prints_table = Table(
     # What the printer reported when the print ended. Zero or absent means it
     # was stopped rather than broken, which is what tells cancelled from failed.
     Column("printer_error_code", Integer, nullable=True),
+    # How the printer said the print ended: finished, cancelled or failed. For a
+    # print that was bookable the status says the same. For one that was not
+    # (no_3mf, incomplete) the status keeps saying why, and this is where its
+    # end is kept, which is what filling it in afterwards needs. None for a
+    # print still running and for one that ended before 1.2.0.
+    Column("ended_as", String(20), nullable=True),
+    # How many layers the printer said the print has, as last reported. A 3MF
+    # offered afterwards for a print without one is compared with it.
+    Column("total_layers", Integer, nullable=True),
     # What the slicer said about the plate, for the history to show. None where
     # the 3MF could not be read, which is why all three are nullable.
     Column("estimated_seconds", Integer, nullable=True),
@@ -211,6 +220,10 @@ printer_status_table = Table(
     # card marks the filament block that belongs to it.
     Column("active_slot_index", String(20), nullable=True),
     Column("last_error", String(512), nullable=True),
+    # The same error as a code the page translates, and the file it is about.
+    # last_error stays the English original, for the diagnostics.
+    Column("last_error_code", String(40), nullable=True),
+    Column("last_error_subject", String(255), nullable=True),
     Column("updated_at", DateTime(timezone=True), nullable=False),
 )
 

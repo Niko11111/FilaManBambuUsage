@@ -21,7 +21,20 @@
     "lastError": "Last error",
     "updated": "updated {time}",
     "notMounted": "not mounted",
-    "needsRestart": "The plugin is installed, but its endpoints do not answer yet. Restart FilaMan once and everything is there."
+    "needsRestart": "The plugin is installed, but its endpoints do not answer yet. Restart FilaMan once and everything is there.",
+    "error": {
+      "internalStorage": "“{file}” was started from the printer's internal storage, which the printer does not hand out. Add its usage with “Add usage”.",
+      "notFound": "“{file}” was not on the printer, not even after several tries. Add its usage with “Add usage”.",
+      "printerFetchFailed": "“{file}” could not be fetched from the printer. Is it reachable on the network, and is the access code right?",
+      "downloadFailed": "The file of this print could not be downloaded from the cloud.",
+      "notHttp": "The printer reported an address for this print that the plugin does not download from.",
+      "tooLarge": "The file of this print is too large to download.",
+      "unreadable": "The file of this print could not be read as a 3MF.",
+      "badName": "The printer reported no valid file name for this print.",
+      "reportFailed": "A report from the printer could not be handled. Details under Help and diagnostics.",
+      "assignmentFailed": "The spool assignment could not be checked. Details under Help and diagnostics.",
+      "startFailed": "The connection to the printer could not be set up. Details under Help and diagnostics."
+    }
   },
   "history": {
     "heading": "Prints",
@@ -129,7 +142,17 @@
     "notFound": "Not found",
     "bookingFailed": "The booking could not be carried out",
     "generic": "That did not work",
-    "spoolsUnavailable": "The spool list could not be loaded from FilaMan"
+    "spoolsUnavailable": "The spool list could not be loaded from FilaMan",
+    "fill": {
+      "notASource": "That print cannot stand in for this one.",
+      "noEstimate": "The source holds no filament estimate. In Bambu Studio, slice the plate first, then export it with Export plate sliced file.",
+      "unreadable": "The file could not be read as a 3MF.",
+      "notFillable": "This print already has its numbers.",
+      "stillRunning": "The print is still running. Add its usage once it has ended.",
+      "endUnknown": "Say whether the print finished.",
+      "filledMeanwhile": "This print was filled in meanwhile, in another window. The list is up to date again.",
+      "tooLarge": "The file is larger than 100 MB."
+    }
   },
   "diagnostics": {
     "button": "Diagnostics for this print",
@@ -146,5 +169,35 @@
     "fits": "{count} characters, fits in one Discord message",
     "tooLong": "{count} characters, too long for one Discord message. Download the file and attach it instead.",
     "loadFailed": "The diagnostics text could not be loaded."
+  },
+  "fill": {
+    "button": "Add usage",
+    "heading": "Add the usage of this print",
+    "explain": "The printer did not hand out the file of this print, so nothing was booked. Take the numbers from an earlier print of the same file, or upload the file.",
+    "earlierHeading": "Like an earlier print",
+    "earlierNone": "No earlier print of this file with an estimate.",
+    "take": "Take these numbers",
+    "mayDiffer": "may differ",
+    "uploadHeading": "Upload the file",
+    "uploadHint": "In Bambu Studio, open the project and choose File, Export, Export plate sliced file.",
+    "chooseFile": "Choose file",
+    "reading": "Reading ...",
+    "previewHeading": "This is what will be added",
+    "noSpool": "no spool in this slot, assign one afterwards",
+    "endQuestion": "The plugin does not know how this print ended. Did it finish?",
+    "endFinished": "Yes, it finished",
+    "endStopped": "No, it was stopped. I will enter the amounts by hand",
+    "confirm": "Add usage",
+    "confirmAnyway": "Add usage anyway",
+    "warning": {
+      "plate": "This is another plate than the one the printer ran.",
+      "layers": "The number of layers differs from what the printer reported.",
+      "filaments": "The printer used a filament this source does not have."
+    },
+    "notBooked": "Added, but not booked: how far the print got is unknown. Enter the amount of each filament by hand.",
+    "notBookedNoSpool": "Added, but not booked: no spool is known for its slots. Pick the spools in the history.",
+    "spoolsNow": "The spools are the ones in these slots now. If you swapped one since the print, pick the right one in the history afterwards.",
+    "reprintHint": "How this happens: the button on the card after a finished print that prints it again takes the file from the printer's internal storage, which the printer does not hand out. Start the same print from the SD card's file list instead and it is booked by itself.",
+    "notBookedFailed": "Filled in, but booking failed. The reason is shown on the print in the history."
   }
 }
