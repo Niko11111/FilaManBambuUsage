@@ -45,6 +45,8 @@ PLUGIN_MODULES = {
     "views",
     "report",
     "diagnostics",
+    "late_booking",
+    "filling",
 }
 
 # FilaMan's own package. Only filaman.py may reach into it, so that a FilaMan
@@ -58,10 +60,18 @@ FILAMAN_PACKAGE_REASON = "only filaman.py talks to FilaMan's internals"
 # because a rule nobody understands gets deleted rather than followed.
 FORBIDDEN_IMPORTS: dict[str, dict[str, str]] = {
     "service.py": {
+        "filling": "the booking path is used by filling in, never the other way round",
         "tracker": "business logic must not depend on where events come from",
         "router": "business logic must not depend on the HTTP layer",
         "bambulabs_api": "business logic must stay callable without a printer",
         "fastapi": "business logic must stay callable without a web framework",
+        FILAMAN_PACKAGE: FILAMAN_PACKAGE_REASON,
+    },
+    "filling.py": {
+        "tracker": "filling in by hand must not depend on where events come from",
+        "router": "filling in by hand must not depend on the HTTP layer",
+        "bambulabs_api": "filling in by hand never talks to a printer",
+        "fastapi": "filling in by hand must stay callable without a web framework",
         FILAMAN_PACKAGE: FILAMAN_PACKAGE_REASON,
     },
     "store.py": {
@@ -138,6 +148,16 @@ FORBIDDEN_IMPORTS: dict[str, dict[str, str]] = {
         "tracker": "settings must not depend on the runtime",
         "router": "settings must not depend on the HTTP layer",
         "service": "settings must not depend on the business logic",
+        FILAMAN_PACKAGE: FILAMAN_PACKAGE_REASON,
+    },
+    "late_booking.py": {
+        **{
+            m: "judging a source for a print stays free of everything it is decided without"
+            for m in PLUGIN_MODULES - {"threemf", "rules", "report"}
+        },
+        "fastapi": "judging a source stays pure",
+        "sqlalchemy": "judging a source stays pure",
+        "bambulabs_api": "judging a source is not talking to a printer",
         FILAMAN_PACKAGE: FILAMAN_PACKAGE_REASON,
     },
     "router.py": {

@@ -67,23 +67,37 @@ From `app/models/printer.py` and `app/models/spool.py`, read only.
 ### spools
 
 Only ever **written** through `SpoolService`, never directly. Three fields are
-read on top of that, for what a print cost:
+read on top of that, for what a print cost, and two of the spool's filament:
 
 | Field | Use |
 |---|---|
 | `purchase_price` | what the spool cost |
 | `initial_total_weight_g` | gross weight when it was new |
 | `empty_spool_weight_g` | the empty spool |
+| `filaments.price` | the filament's list price, for a spool without a purchase price |
+| `filaments.raw_material_weight_g` | the material on one spool of that filament |
 
-The price of one gram is `purchase_price / (initial_total_weight_g -
-empty_spool_weight_g)`. That net weight is FilaMan's own arithmetic, the figure
-`SpoolService.rebuild_remaining_weight()` starts a spool at, so both agree on
-what "a gram of filament" means.
+The price of one gram follows FilaMan's own rule, `price_per_gram` in
+`app/services/print_job_service.py`, so a print costs the same in the plugin as
+in FilaMan's print jobs:
 
-A spool missing any of the three gets no price and is left out of the total. The
-filament price is deliberately not used as a fallback: what it refers to is not
-established, and a made up amount of money next to a real one is worse than a
-gap.
+1. `purchase_price / (initial_total_weight_g - empty_spool_weight_g)`, a
+   missing empty spool counting as zero. Where that is no positive weight, the
+   filament's `raw_material_weight_g` takes its place.
+2. Without a purchase price: `filaments.price / raw_material_weight_g`.
+
+Anything else gets no price and is left out of the total. Until 1.1.2 the plugin
+priced only spools with all three spool fields and never used the filament
+price, which left every spool created from an RFID tag without a cost. The rule
+is ported rather than called because the plugin runs on FilaMan 2.0.6, before
+print jobs existed; `tests/test_filaman.py` compares the two wherever FilaMan is
+importable.
+
+The cost is worked out when the history is shown, from the spool and filament as
+they are then. A price entered or changed later therefore also prices the prints
+before it, and 1.1.3 gives older prints on RFID spools a cost they did not show
+before. `filaments.price_currency` is not read, as in FilaMan: every amount is
+labelled with FilaMan's currency.
 
 ## 3. Deducting
 
@@ -109,7 +123,8 @@ The service handles all of the following itself:
 - **committing the session**, on every path through the call
 
 That last one is not a detail. It fixes the transaction boundaries for everything
-that books, which is why the commits of this plugin sit in `service.py` and are
+that books, which is why the commits of this plugin sit in `service.py` (and
+`filling.py`, which books through it) and are
 ordered the way `01_Design.md` section 11 describes.
 
 A correction downwards cannot go through this call at all: a positive value is
@@ -179,7 +194,9 @@ One print job.
 | `layer_shares` | text, nullable | JSON, per filament the share of its material each layer has used. The shape of the curve out of the plate gcode, never an amount, see `03_Bambu_Data_Sources.md` |
 | `stopped_at_layer` | int, nullable | which layer the printer was on when it stopped, so the curve can be read at the right place long afterwards |
 | `spent` | bool | whether it has already been deducted |
-| `printer_error_code` | int, nullable | what the printer reported when the print ended. Absent or zero means nobody's machine broke, which is what tells cancelled from failed |
+| `printer_error_code` | int, nullable | what the printer reported when the print ended. Absent or zero means nobody's machine broke, which is what tells cancelled from failed. From 1.2.0 `0300400C` (50348044), which a cancel on the display leaves behind, counts as cancelled too (`report.is_fault`) |
+| `ended_as` | str, nullable | from 1.2.0: how the printer said the print ended, `finished`, `cancelled` or `failed`. The same as `status` for a print that was bookable; for one that was not (`no_3mf`, `incomplete`) the status keeps saying why, and this is where its end is kept, which filling it in afterwards needs. `NULL` while it runs and for prints that ended before 1.2.0 |
+| `total_layers` | int, nullable | from 1.2.0: how many layers the printer said the print has, as last reported. A source offered for a print without its 3MF is compared with it |
 | `estimated_seconds` | int, nullable | what the slicer predicted for the plate, `prediction` in slice_info.config |
 | `object_count` | int, nullable | how many objects sit on the plate |
 | `nozzle_diameter` | float, nullable | the nozzle it was sliced for. A dual nozzle machine reports two, the first is kept |
@@ -187,7 +204,7 @@ One print job.
 | `thumbnail_mime` | str, nullable | in practice `image/png` |
 | `error` | str, nullable | last error concerning this print |
 | `created_at` | datetime | |
-| `start_report` | text, nullable | JSON, what the printer reported when the print started, cut down by `diagnostics.snapshot_of`: `url` without query, `gcode_file`, `print_type`, `ams_mapping`, `ams_mapping2`, `tray_now`, the AMS units and external inputs, and from 1.1.1 `trays_seen`, each `tray_now` of the running print with its slot. No access code, serial number or address. `NULL` for prints recorded before 1.0.2. Read only by the diagnostics text, see `01_Design.md` section 8.4 |
+| `start_report` | text, nullable | JSON, what the printer reported when the print started, cut down by `diagnostics.snapshot_of`: `url` without query, `gcode_file`, `print_type`, `ams_mapping`, `ams_mapping2`, `tray_now`, the AMS units and external inputs, and from 1.1.1 `trays_seen`, each `tray_now` of the running print with its slot. No access code, serial number or address. `NULL` for prints recorded before 1.0.2. Read by the diagnostics text, see `01_Design.md` section 8.4, and from 1.2.0 by filling in a print without its 3MF, which resolves its slots from the two mappings kept here (`late_booking.mappings_of`) |
 
 Uniqueness on `(printer_id, subtask_id)` where a `subtask_id` exists, otherwise
 on `(printer_id, file_name, started_at)`. A duplicate MQTT message therefore
@@ -250,7 +267,9 @@ accumulating.
 | `current_print_id` | int, nullable | the running print |
 | `current_file_name` | str, nullable | |
 | `progress_percent` | int, nullable | from `mc_percent` |
-| `last_error` | str, nullable | the last failure concerning this printer |
+| `last_error` | str, nullable | the last failure concerning this printer, the English original, shown in the diagnostics |
+| `last_error_code` | str, nullable | the same failure as a code the page translates (`internalStorage`, `notFound`, `reportFailed`, ...), see `threemf.ERROR_*` and `tracker.ERROR_*`. Null for an error kept before 1.2.0: the page then shows `last_error` as it is |
+| `last_error_subject` | str, nullable | the file the failure is about, where the translated sentence names one |
 | `updated_at` | datetime | how fresh the row is |
 
 **Why a table and not memory.** The listeners run in one worker process while

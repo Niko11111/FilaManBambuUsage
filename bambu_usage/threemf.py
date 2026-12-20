@@ -129,8 +129,37 @@ TOOL_LINE = re.compile(r"^T(\d+)\b")
 SHARE_DECIMALS = 4
 
 
+# The codes a failure is reported under, so the page can say it in the reader's
+# language. The message itself stays English, for the log and the diagnostics.
+ERROR_INTERNAL_STORAGE = "internalStorage"
+ERROR_NOT_FOUND = "notFound"
+ERROR_PRINTER_FETCH_FAILED = "printerFetchFailed"
+ERROR_DOWNLOAD_FAILED = "downloadFailed"
+ERROR_NOT_HTTP = "notHttp"
+ERROR_TOO_LARGE = "tooLarge"
+ERROR_UNREADABLE = "unreadable"
+ERROR_BAD_NAME = "badName"
+
+
 class ThreeMFError(RuntimeError):
-    """A 3MF could not be fetched or opened at all."""
+    """A 3MF could not be fetched or opened at all.
+
+    *code* is one of the ERROR_ constants above, *subject* the file the failure
+    is about, where the page names one.
+    """
+
+    def __init__(self, message: str, code: str = ERROR_UNREADABLE, subject: str | None = None):
+        super().__init__(message)
+        self.code = code
+        self.subject = subject
+
+
+class ThreeMFNotFoundError(ThreeMFError):
+    """The printer answered, and the file is in none of the places looked at.
+
+    Apart from the other failures because it is the one a wait can mend: a
+    printer writes the file of a job a moment after it reports the job.
+    """
 
 
 @dataclass
@@ -217,9 +246,11 @@ def printer_file_name(location: str) -> str:
     """
     name = location.rpartition("/")[2].strip()
     if name in ("", ".", ".."):
-        raise ThreeMFError(f"'{location[:60]}' names no file")
+        raise ThreeMFError(f"'{location[:60]}' names no file", ERROR_BAD_NAME)
     if any(character < " " or character == "\x7f" for character in name):
-        raise ThreeMFError(f"'{location[:60]}' names a file with a control character")
+        raise ThreeMFError(
+            f"'{location[:60]}' names a file with a control character", ERROR_BAD_NAME
+        )
     return name
 
 
@@ -250,10 +281,14 @@ async def download_from_printer(
     if is_internal_storage(location):
         raise ThreeMFError(
             f"'{file_name}' was started from the printer's internal storage, "
-            "which the printer does not share over FTPS"
+            "which the printer does not share over FTPS",
+            ERROR_INTERNAL_STORAGE,
+            file_name,
         )
-    raise ThreeMFError(
-        f"'{file_name}' is in none of {', '.join(FTPS_SEARCH_DIRECTORIES)} on {host}"
+    raise ThreeMFNotFoundError(
+        f"'{file_name}' is in none of {', '.join(FTPS_SEARCH_DIRECTORIES)} on {host}",
+        ERROR_NOT_FOUND,
+        file_name,
     )
 
 
@@ -293,7 +328,11 @@ def _fetch_over_ftps(
         connection.prot_p()
         return _retrieve_first_found(connection, file_name, dest)
     except (OSError, EOFError, ftplib.Error) as exc:
-        raise ThreeMFError(f"could not fetch '{file_name}' from {host}: {exc}") from exc
+        raise ThreeMFError(
+            f"could not fetch '{file_name}' from {host}: {exc}",
+            ERROR_PRINTER_FETCH_FAILED,
+            file_name,
+        ) from exc
     finally:
         with suppress(OSError, EOFError, ftplib.Error):
             connection.close()
@@ -334,7 +373,9 @@ def _fetch_over_http(url: str, dest: Path, timeout: float) -> None:
     opened: urllib would happily read a local file through file:// otherwise.
     """
     if not url.lower().startswith(("http://", "https://")):
-        raise ThreeMFError(f"refusing to fetch a 3MF from '{url[:40]}', not an HTTP URL")
+        raise ThreeMFError(
+            f"refusing to fetch a 3MF from '{url[:40]}', not an HTTP URL", ERROR_NOT_HTTP
+        )
 
     try:
         with urllib.request.urlopen(url, timeout=timeout) as response:
@@ -347,11 +388,14 @@ def _fetch_over_http(url: str, dest: Path, timeout: float) -> None:
                     written += len(chunk)
                     if written > MAX_ARCHIVE_BYTES:
                         raise ThreeMFError(
-                            f"3MF at '{url[:40]}' is larger than {MAX_ARCHIVE_BYTES} bytes"
+                            f"3MF at '{url[:40]}' is larger than {MAX_ARCHIVE_BYTES} bytes",
+                            ERROR_TOO_LARGE,
                         )
                     handle.write(chunk)
     except (OSError, http.client.HTTPException) as exc:
-        raise ThreeMFError(f"could not fetch a 3MF from '{url[:40]}': {exc}") from exc
+        raise ThreeMFError(
+            f"could not fetch a 3MF from '{url[:40]}': {exc}", ERROR_DOWNLOAD_FAILED
+        ) from exc
 
 
 def parse(archive: Path) -> PrintMetadata:
@@ -365,7 +409,9 @@ def parse(archive: Path) -> PrintMetadata:
         with zipfile.ZipFile(archive) as bundle:
             return _read_metadata(bundle)
     except (OSError, zipfile.BadZipFile) as exc:
-        raise ThreeMFError(f"'{archive.name}' is not a readable 3MF: {exc}") from exc
+        raise ThreeMFError(
+            f"'{archive.name}' is not a readable 3MF: {exc}", ERROR_UNREADABLE
+        ) from exc
 
 
 def _read_metadata(bundle: zipfile.ZipFile) -> PrintMetadata:
@@ -544,7 +590,9 @@ def parse_layer_shares(archive: Path, plate_id: int) -> dict[int, list[float]]:
         with zipfile.ZipFile(archive) as bundle:
             return _read_layer_shares(bundle, plate_id)
     except (OSError, zipfile.BadZipFile) as exc:
-        raise ThreeMFError(f"'{archive.name}' could not be read for layer shares: {exc}") from exc
+        raise ThreeMFError(
+            f"'{archive.name}' could not be read for layer shares: {exc}", ERROR_UNREADABLE
+        ) from exc
 
 
 def _read_layer_shares(bundle: zipfile.ZipFile, plate_id: int) -> dict[int, list[float]]:

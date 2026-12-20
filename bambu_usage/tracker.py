@@ -53,6 +53,7 @@ from .report import (
     error_code,
     detect_transition,
     gcode_state_of,
+    is_fault,
     layer_of,
     merge_report,
     progress_of,
@@ -79,6 +80,14 @@ class TrackerError(RuntimeError):
 # An error message goes into a column of this width, so it is cut to fit rather
 # than failing the insert.
 MAX_ERROR_LENGTH = 500
+# The file an error is about, in a column of this width.
+MAX_ERROR_SUBJECT_LENGTH = 255
+
+# Codes for the failures that are not about a 3MF, see threemf.ERROR_INTERNAL_STORAGE
+# and its neighbours for the rest. The page says each in the reader's language.
+ERROR_REPORT_FAILED = "reportFailed"
+ERROR_ASSIGNMENT_FAILED = "assignmentFailed"
+ERROR_START_FAILED = "startFailed"
 
 # How often the slot assignment of a running print is compared against what was
 # recorded at its start. A spool that runs empty is swapped in minutes, not in
@@ -89,6 +98,24 @@ ASSIGNMENT_CHECK_INTERVAL_SECONDS = 30
 # after. One that comes much later, after a failed check or a pause in the
 # reports, starts over, so a share taken long ago is never split on.
 REFILL_CONFIRM_WITHIN_SECONDS = 3 * ASSIGNMENT_CHECK_INTERVAL_SECONDS
+
+# The one request sent on connect, asking the printer for its full state.
+# bambulabs_api would send pushall, get_version and upgrade.get_history as one
+# bundle, and firmware with Authorization Control answers that bundle with
+# HMS_0500-0500-0001-0007 ("MQTT command verification failed") on the printer's
+# screen, while a lone pushall passes. The Bambu Lab driver went the same way in
+# 2.12.1 (FilaMan issue #258).
+PUSHALL_REQUEST = {"pushing": {"command": "pushall"}}
+
+# A printer writes the file of a job a moment after it reports the job, so a
+# fetch right at the start can miss a file that is there seconds later. Tried
+# this often, this far apart, before the print is recorded without it. The
+# numbers are the ones HaspelSync settled on (its issue #179). Only a file not
+# found is tried again: a refused connection, a cloud link or the printer's
+# internal storage do not mend with a wait, and the print stays unrecorded
+# while it waits.
+FETCH_ATTEMPTS = 3
+FETCH_RETRY_SECONDS = 30
 
 # gcode_state values that matter. PREPARE -> RUNNING marks a local print start.
 
@@ -112,6 +139,8 @@ class PrinterListener:
     loop: asyncio.AbstractEventLoop
     connected: bool = False
     last_error: str | None = None
+    last_error_code: str | None = None
+    last_error_subject: str | None = None
     current_print_id: int | None = None
     current_file_name: str | None = None
     state: dict = field(default_factory=dict)
@@ -145,13 +174,13 @@ class PrinterListener:
         """Connect and begin consuming reports.
 
         bambulabs_api brings the parts that are tedious to get right: implicit
-        TLS, the credentials, the subscription to device/<serial>/report, and a
-        pushall on connect, which is what makes the printer send its full state
-        instead of leaving us blind until the next change.
+        TLS, the credentials and the subscription to device/<serial>/report. Its
+        own request on connect is switched off; _on_connect sends a lone pushall
+        instead, see PUSHALL_REQUEST.
         """
         from bambulabs_api import PrinterMQTTClient
 
-        client = PrinterMQTTClient(self.host, self.access_code, self.serial)
+        client = PrinterMQTTClient(self.host, self.access_code, self.serial, pushall_on_connect=False)
         client.on_message_handler = self._on_message
         client.on_connect_handler = self._on_connect
         client.on_disconnect_handler = self._on_disconnect
@@ -210,11 +239,54 @@ class PrinterListener:
 
         asyncio.run_coroutine_threadsafe(self.handle_message(payload), self.loop)
 
-    def _on_connect(self, *_arguments: Any) -> None:
-        """Runs in paho's thread when the connection is up."""
+    def note_error(self, exc: BaseException, code: str) -> None:
+        """Keep *exc* as the last error: in English for whoever reads the
+        diagnostics, as *code* for the page, which says it in its own language.
+
+        A ThreeMFError carries its own code and the file it is about.
+        """
+        from . import threemf
+
+        self.last_error = str(exc)[:MAX_ERROR_LENGTH]
+        if isinstance(exc, threemf.ThreeMFError):
+            self.last_error_code = exc.code
+            subject = exc.subject
+            self.last_error_subject = subject[:MAX_ERROR_SUBJECT_LENGTH] if subject else None
+        else:
+            self.last_error_code = code
+            self.last_error_subject = None
+
+    def _on_connect(self, printer_client: Any, mqtt_client: Any, *details: Any) -> None:
+        """Runs in paho's thread when the printer answered a connection attempt.
+
+        bambulabs_api calls this for a refused attempt too. *details* are paho's
+        userdata, flags, reason code and properties; only the reason code is
+        read, so a refused attempt sends no request into a closed connection.
+        """
         self.connected = True
-        self.last_error = None
+        self.last_error = self.last_error_code = self.last_error_subject = None
         asyncio.run_coroutine_threadsafe(self.publish_status(), self.loop)
+
+        reason_code = details[2] if len(details) > 2 else None
+        if getattr(reason_code, "is_failure", False):
+            return
+        self._request_full_state(printer_client, mqtt_client)
+
+    def _request_full_state(self, printer_client: Any, mqtt_client: Any) -> None:
+        """Ask the printer for its full state, without which we stay blind until
+        the next change. Runs in paho's thread.
+
+        A request that does not go out costs nothing but the wait for the next
+        report, so it is logged and the connection carries on.
+        """
+        try:
+            outcome = mqtt_client.publish(printer_client.command_topic, json.dumps(PUSHALL_REQUEST))
+        except (OSError, RuntimeError, ValueError) as error:
+            logger.warning("printer %s: pushall not sent: %s", self.printer_id, error)
+            return
+
+        if getattr(outcome, "rc", 0) != 0:
+            logger.warning("printer %s: pushall not sent, paho rc %s", self.printer_id, outcome.rc)
 
     def _on_disconnect(self, *_arguments: Any) -> None:
         """Runs in paho's thread when the connection drops. paho reconnects."""
@@ -255,7 +327,7 @@ class PrinterListener:
                 await self._watch_assignments(moment)
             except Exception as exc:
                 logger.exception("printer %s: watching the assignment failed", self.printer_id)
-                self.last_error = str(exc)[:MAX_ERROR_LENGTH]
+                self.note_error(exc, ERROR_ASSIGNMENT_FAILED)
             await self._note_tray()
             return
 
@@ -268,7 +340,7 @@ class PrinterListener:
                 await self._end_print(transition.gcode_state, at=moment)
         except Exception as exc:
             logger.exception("printer %s: handling a report failed", self.printer_id)
-            self.last_error = str(exc)[:MAX_ERROR_LENGTH]
+            self.note_error(exc, ERROR_REPORT_FAILED)
             with contextlib.suppress(Exception):
                 await self.publish_status()
 
@@ -448,27 +520,49 @@ class PrinterListener:
             destination = Path(directory) / "job.3mf"
 
             try:
-                await threemf.download(self.host, self.access_code, location, destination)
+                await self._download(location, destination)
                 return threemf.parse(destination), None
 
             except threemf.ThreeMFError as exc:
                 logger.warning("printer %s: %s", self.printer_id, exc)
-                self.last_error = str(exc)[:MAX_ERROR_LENGTH]
+                self.note_error(exc, exc.code)
                 return threemf.PrintMetadata(), STATUS_NO_3MF
+
+    async def _download(self, location: str, destination: Path) -> None:
+        """Fetch the 3MF, trying again where a later try can succeed.
+
+        Runs while the listener holds its lock, so an end reported meanwhile
+        waits for it, as it already waits for a single slow download; it cannot
+        overtake the start. See FETCH_ATTEMPTS.
+        """
+        from . import threemf
+
+        for attempt in range(1, FETCH_ATTEMPTS + 1):
+            try:
+                await threemf.download(self.host, self.access_code, location, destination)
+                return
+            except threemf.ThreeMFNotFoundError as exc:
+                if attempt == FETCH_ATTEMPTS:
+                    raise
+                logger.info(
+                    "printer %s: 3MF not there yet, trying again in %d s: %s",
+                    self.printer_id, FETCH_RETRY_SECONDS, exc,
+                )
+                await asyncio.sleep(FETCH_RETRY_SECONDS)
 
     async def _end_print(self, gcode_state: str | None, at: datetime) -> None:
         """Close the running print and let the service decide about booking."""
         from . import service, settings, store
         from .models import STATUS_CANCELLED, STATUS_FAILED, STATUS_FINISHED
 
-        # A fault leaves a code behind, a print somebody stopped does not. That
-        # reading is an assumption, see report.error_code, so the code itself is
-        # stored with the print: the first real fault shows whether it holds.
+        # A fault leaves a code behind, a print somebody stopped does not, or
+        # only the one a cancel leaves, see report.is_fault. The code itself is
+        # stored with the print either way.
         code = error_code(self.state)
         if gcode_state == STATE_FINISH:
             status = STATUS_FINISHED
         else:
-            status = STATUS_FAILED if code else STATUS_CANCELLED
+            status = STATUS_FAILED if is_fault(code) else STATUS_CANCELLED
 
         async with self.sessions() as db:
             print_id = self.current_print_id
@@ -493,6 +587,7 @@ class PrinterListener:
                 completed_fraction=completed_fraction(self.state),
                 stopped_at_layer=layer_of(self.state),
                 printer_error_code=code,
+                total_layers=total_layers_of(self.state),
             )
 
         logger.info("printer %s: print %s ended as %s", self.printer_id, print_id, status)
@@ -745,5 +840,7 @@ class PrinterListener:
                 remaining_minutes=remaining_minutes_of(self.state),
                 active_slot_index=self._active_slot_index(),
                 last_error=self.last_error,
+                last_error_code=self.last_error_code,
+                last_error_subject=self.last_error_subject,
             )
             await db.commit()

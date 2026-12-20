@@ -406,6 +406,8 @@ class StoreTest(unittest.IsolatedAsyncioTestCase):
                     tracking_enabled=True,
                     updated_at=NOW,
                     current_file_name="cube.3mf",
+                    last_error_code="internalStorage",
+                    last_error_subject="project_file.gcode.3mf",
                 )
             await db.commit()
 
@@ -414,6 +416,10 @@ class StoreTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(rows), 1)
             self.assertTrue(rows[0].connected)
             self.assertEqual(rows[0].current_file_name, "cube.3mf")
+            self.assertEqual(
+                (rows[0].last_error_code, rows[0].last_error_subject),
+                ("internalStorage", "project_file.gcode.3mf"),
+            )
 
     async def test_a_printer_that_is_gone_loses_its_row(self):
         async with self.sessions() as db:

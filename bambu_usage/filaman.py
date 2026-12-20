@@ -513,9 +513,13 @@ async def load_spool_prices(db: AsyncSession, spool_ids: list[int]) -> dict[int,
         return {}
 
     (select,) = _import_names("sqlalchemy", "select")
+    (selectinload,) = _import_names("sqlalchemy.orm", "selectinload")
     (Spool,) = _import_names("app.models.spool", "Spool")
 
-    rows = (await db.execute(select(Spool).where(Spool.id.in_(spool_ids)))).scalars().all()
+    # The filament comes along in the same query: an async session cannot load
+    # it lazily later, and price_per_gram falls back on it.
+    query = select(Spool).options(selectinload(Spool.filament)).where(Spool.id.in_(spool_ids))
+    rows = (await db.execute(query)).scalars().all()
 
     prices = {}
     for row in rows:
@@ -528,23 +532,50 @@ async def load_spool_prices(db: AsyncSession, spool_ids: list[int]) -> dict[int,
 def price_per_gram(spool: Any) -> float | None:
     """What one gram of filament on *spool* cost, or None if it cannot be said.
 
-    FilaMan's own arithmetic: the net material of a spool is
-    ``initial_total_weight_g`` minus ``empty_spool_weight_g``, which is exactly
-    the figure ``SpoolService.rebuild_remaining_weight()`` starts a spool at.
+    FilaMan's own rule, ``price_per_gram`` in ``app/services/print_job_service.py``
+    (3.x), so a print costs the same here as in FilaMan's print jobs:
 
-    A spool missing any of the three numbers gets nothing. There is no fallback
-    to the filament price, because what that refers to is not established, and a
-    made up amount of money sitting next to a real one is worse than a gap.
+    1. The spool's purchase price over its net weight: the gross start weight
+       minus the empty spool, or the filament's net weight where the spool has
+       no usable start weight.
+    2. Without a purchase price, the filament's list price over the filament's
+       net weight.
+
+    Ported rather than called, because the plugin runs on FilaMan 2.0.6 and the
+    function only came with the print jobs. tests/test_filaman.py holds the two
+    side by side wherever FilaMan is importable.
     """
-    price = spool.purchase_price
+    filament = getattr(spool, "filament", None)
+    filament_net = _filament_net_weight(filament)
+
+    if spool.purchase_price is not None:
+        net = _spool_net_weight(spool) or filament_net
+        if net:
+            return float(spool.purchase_price) / net
+
+    filament_price = getattr(filament, "price", None)
+    if filament_price is not None and filament_net:
+        return float(filament_price) / filament_net
+    return None
+
+
+def _spool_net_weight(spool: Any) -> float | None:
+    """Gross start weight minus the empty spool, None when that is no weight.
+
+    A missing empty spool weight counts as zero and a start weight of zero as
+    missing, both as FilaMan does it.
+    """
     total = spool.initial_total_weight_g
-    empty = spool.empty_spool_weight_g
-
-    if price is None or total is None or empty is None:
+    if not total:
         return None
 
-    net = float(total) - float(empty)
-    if net <= 0:
-        return None
+    net = float(total) - float(spool.empty_spool_weight_g or 0)
+    return net if net > 0 else None
 
-    return float(price) / net
+
+def _filament_net_weight(filament: Any) -> float | None:
+    """The material on one spool of *filament*, None when unknown or not positive."""
+    net = getattr(filament, "raw_material_weight_g", None)
+    if net is None or net <= 0:
+        return None
+    return float(net)

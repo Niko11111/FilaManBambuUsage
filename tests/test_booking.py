@@ -61,6 +61,8 @@ class BookingTest(unittest.IsolatedAsyncioTestCase):
         # spool id -> spool, so a deleted spool is simply one that is missing.
         self.spools: dict[int, SimpleNamespace] = {}
         self.consumptions: list[tuple[int, float, str | None]] = []
+        # The time each consumption was booked under, in the same order.
+        self.consumption_times: list[datetime] = []
         self.adjustments: list[tuple[int, float]] = []
         # spool id -> price of one gram, empty unless a test says otherwise.
         self.prices: dict[int, float] = {}
@@ -97,6 +99,7 @@ class BookingTest(unittest.IsolatedAsyncioTestCase):
             raise InvalidRequestError("greenlet_spawn has not been called")
 
         self.consumptions.append((spool.id, round(grams, 3), note))
+        self.consumption_times.append(event_at)
         await db.commit()
 
     async def fake_record_adjustment(self, db, spool, delta_grams, event_at, note=None):

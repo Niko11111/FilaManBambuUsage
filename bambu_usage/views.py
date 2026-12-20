@@ -13,7 +13,7 @@ FilaMan for display text alone.
 The diagnostics text is read side as well: it gathers the rows here and leaves
 the wording to diagnostics.py.
 
-May import: store, schemas, filaman, rules, diagnostics. Must not import tracker, supervisor,
+May import: store, schemas, filaman, rules, diagnostics, late_booking. Must not import tracker, supervisor,
 router, app, bambulabs_api or fastapi. Enforced by tools/check_architecture.py.
 """
 
@@ -29,7 +29,7 @@ if TYPE_CHECKING:  # imported for annotations only
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from .diagnostics import PrintFacts, Versions
-    from .schemas import PrinterStatus, PrintRecord
+    from .schemas import FillCandidate, PrinterStatus, PrintRecord
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +37,10 @@ logger = logging.getLogger(__name__)
 # question about "the last print" and the one before it, and stay short enough
 # for one Discord message.
 OVERVIEW_PRINT_COUNT = 3
+
+# How many earlier prints of the same file are offered to fill one in from. A
+# file printed more often than this is printed the same way each time.
+FILL_CANDIDATE_COUNT = 5
 
 
 async def get_history(
@@ -229,9 +233,54 @@ async def get_printer_status(db: AsyncSession) -> list[PrinterStatus]:
             remaining_minutes=row.remaining_minutes,
             active_slot_index=row.active_slot_index,
             last_error=row.last_error,
+            last_error_code=row.last_error_code,
+            last_error_subject=row.last_error_subject,
             updated_at=row.updated_at,
         ))
     return statuses
+
+
+async def fill_candidates(db: AsyncSession, print_id: int) -> list[FillCandidate] | None:
+    """Earlier prints of the same file, to fill a print without its 3MF in from.
+
+    Each comes with the reasons it may not be the file this print ran, worked
+    out the same way as for an uploaded file, see late_booking.mismatches.
+    None when there is no such print.
+    """
+    from . import late_booking, store
+    from .schemas import FillCandidate
+
+    record = await store.get_print(db, print_id)
+    if record is None:
+        return None
+
+    expected = late_booking.shape_of_print(
+        await store.read_start_report(db, print_id), record.total_layers
+    )
+    earlier = await store.list_earlier_prints(db, record, FILL_CANDIDATE_COUNT)
+    rows = await store.list_filaments_for(db, [int(entry.id) for entry in earlier])
+
+    candidates = []
+    for entry in earlier:
+        own = [row for row in rows if row.print_id == entry.id]
+        layers = late_booking.layer_count_of(store.decode_layer_shares(entry.layer_shares))
+        offered = late_booking.PrintShape(
+            plate_id=entry.plate_id,
+            layer_count=layers,
+            filament_ids=frozenset(int(row.filament_id) for row in own),
+        )
+        candidates.append(
+            FillCandidate(
+                print_id=int(entry.id),
+                started_at=entry.started_at,
+                status=entry.status,
+                layer_count=layers,
+                grams=sum(row.estimated_grams or 0.0 for row in own),
+                warnings=late_booking.mismatches(expected, offered),
+                has_thumbnail=entry.thumbnail_mime is not None,
+            )
+        )
+    return candidates
 
 
 async def get_thumbnail(db: AsyncSession, print_id: int) -> tuple[bytes, str] | None:
@@ -268,6 +317,7 @@ async def overview_diagnostics(db: AsyncSession) -> str:
             connected=bool(row.connected),
             tracking_enabled=bool(row.tracking_enabled),
             last_error=row.last_error,
+            last_error_code=row.last_error_code,
         )
         for row in await store.list_printer_status(db)
     ]

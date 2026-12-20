@@ -11,6 +11,7 @@ The scaffolding follows the tests akira69 wrote for pull request #2.
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 import tempfile
 import unittest
@@ -21,7 +22,8 @@ from types import SimpleNamespace
 from unittest import mock
 
 from bambu_usage import filaman, supervisor
-from bambu_usage.threemf import FilamentInfo, PrintMetadata
+from bambu_usage.threemf import FilamentInfo, PrintMetadata, ThreeMFError, ThreeMFNotFoundError
+from bambu_usage import threemf, tracker
 from bambu_usage.tracker import PrinterListener
 
 from ._support import HAS_TEST_DEPENDENCIES
@@ -53,6 +55,11 @@ class FakePaho:
 
     def __init__(self):
         self.calls = []
+        self.published = []
+
+    def publish(self, topic, payload):
+        self.published.append((topic, json.loads(payload)))
+        return SimpleNamespace(rc=0)
 
     def disconnect(self):
         self.calls.append("disconnect")
@@ -64,8 +71,10 @@ class FakePaho:
 class FakeMQTT:
     """Stands in for bambulabs_api.PrinterMQTTClient. Reports are fed by hand."""
 
-    def __init__(self, host, access_code, serial):
+    def __init__(self, host, access_code, serial, **options):
         self.running = False
+        self.options = options
+        self.command_topic = f"device/{serial}/request"
         self._client = FakePaho()
 
     def connect(self):
@@ -414,6 +423,37 @@ class TrackingTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(client._client.calls, ["disconnect", "loop_stop"])
 
+    async def test_connecting_sends_a_lone_pushall(self):
+        # The library's bundle of pushall, get_version and upgrade.get_history
+        # put HMS_0500-0500-0001-0007 on an X1C's screen at every connect.
+        await supervisor.refresh_printers()
+        listener = self.owner.listeners[PRINTER_ID]
+        client = listener.client
+
+        # The status write _on_connect schedules is not what this is about, and
+        # left running it would outlive the test's database.
+        with mock.patch.object(listener, "publish_status", new=mock.AsyncMock()):
+            listener._on_connect(client, client._client, None, None, 0, None)
+            await asyncio.sleep(0)
+
+        self.assertEqual(client.options, {"pushall_on_connect": False})
+        self.assertEqual(
+            client._client.published,
+            [("device/serial/request", {"pushing": {"command": "pushall"}})],
+        )
+
+    async def test_a_refused_connection_sends_nothing(self):
+        await supervisor.refresh_printers()
+        listener = self.owner.listeners[PRINTER_ID]
+        client = listener.client
+        refused = SimpleNamespace(is_failure=True)
+
+        with mock.patch.object(listener, "publish_status", new=mock.AsyncMock()):
+            listener._on_connect(client, client._client, None, None, refused, None)
+            await asyncio.sleep(0)
+
+        self.assertEqual(client._client.published, [])
+
     async def test_taking_a_print_over_fetches_no_3mf(self):
         # A cloud print's file is gone from the printer by then, and the failed
         # fetch showed as an error on a print that was perfectly fine.
@@ -461,6 +501,33 @@ class TrackingTest(unittest.IsolatedAsyncioTestCase):
         await self.report("FAILED", mc_percent=40)
 
         self.assertEqual((await self.prints())[0].status, models.STATUS_CANCELLED)
+
+    async def test_a_cancel_on_the_display_is_no_fault(self):
+        # Print #51 on 2026-12-19: cancelled on the X1C a minute in, and the
+        # printer left 0300400C behind. Before 1.2.0 that read as "failed".
+        await self.start_print()
+
+        await self.report("FAILED", print_error=50348044)
+
+        ended = (await self.prints())[0]
+        self.assertEqual(ended.status, models.STATUS_CANCELLED)
+        self.assertEqual(ended.printer_error_code, 50348044)
+
+    async def test_a_print_without_its_3mf_keeps_how_it_ended(self):
+        # Filling it in afterwards has to know whether it ran to the end, and
+        # its status keeps saying that the 3MF was missing.
+        PrinterListener._fetch_3mf.side_effect = None
+        PrinterListener._fetch_3mf.return_value = (PrintMetadata(), models.STATUS_NO_3MF)
+        await self.start_print()
+
+        await self.report("FINISH", layer_num=395, total_layer_num=395, mc_percent=100)
+
+        ended = (await self.prints())[0]
+        self.assertEqual(ended.status, models.STATUS_NO_3MF)
+        self.assertEqual(ended.ended_as, models.STATUS_FINISHED)
+        self.assertEqual(ended.total_layers, 395)
+        self.assertIsNotNone(ended.finished_at)
+        self.assertEqual(self.consumptions, [])
 
     async def test_a_print_booked_long_ago_is_not_booked_again(self):
         # After every restart the printer still reports yesterday's job as
@@ -570,6 +637,108 @@ class StartupTest(unittest.IsolatedAsyncioTestCase):
             self.assertLogs("bambu_usage.supervisor", level="WARNING"),
         ):
             self.assertTrue(await supervisor._plugin_switched_on(None))
+
+
+
+class FetchRetryTest(unittest.IsolatedAsyncioTestCase):
+    """How often the 3MF is asked for before a print is recorded without it.
+
+    Needs nothing installed: only the download is faked, the listener's own
+    loop around it runs as it is.
+    """
+
+    async def asyncSetUp(self):
+        self.listener = PrinterListener(
+            printer_id=PRINTER_ID,
+            printer_name="X1C",
+            host="printer.local",
+            serial="serial",
+            access_code="code",
+            sessions=None,
+            loop=asyncio.get_running_loop(),
+        )
+        self.attempts = 0
+        for patch in (
+            mock.patch("bambu_usage.tracker.FETCH_RETRY_SECONDS", 0),
+            mock.patch("bambu_usage.threemf.download", side_effect=self.download),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.missing_until = 0
+        self.refused = False
+
+    async def download(self, host, access_code, location, destination):
+        self.attempts += 1
+        if self.refused:
+            raise ThreeMFError("refused")
+        if self.attempts <= self.missing_until:
+            raise ThreeMFNotFoundError("not there yet")
+
+    async def test_a_file_written_a_moment_late_is_found(self):
+        self.missing_until = 2
+
+        await self.listener._download("ftp:///job.3mf", Path("job.3mf"))
+
+        self.assertEqual(self.attempts, 3)
+
+    async def test_after_the_last_attempt_it_gives_up(self):
+        self.missing_until = 99
+
+        with self.assertRaises(ThreeMFError):
+            await self.listener._download("ftp:///job.3mf", Path("job.3mf"))
+        self.assertEqual(self.attempts, 3)
+
+    async def test_a_failure_a_wait_cannot_mend_is_not_tried_again(self):
+        # A refused connection, a cloud link, the internal storage: the print
+        # would only stay unrecorded for a minute longer.
+        self.refused = True
+
+        with self.assertRaises(ThreeMFError):
+            await self.listener._download("file:///userdata/project_file.gcode.3mf", Path("x"))
+        self.assertEqual(self.attempts, 1)
+
+
+class NoteErrorTest(unittest.TestCase):
+    """What the printer line on the page gets to say about the last failure."""
+
+    def setUp(self):
+        self.listener = PrinterListener(
+            printer_id=PRINTER_ID,
+            printer_name="X1C",
+            host="printer.local",
+            serial="serial",
+            access_code="code",
+            sessions=None,
+            loop=None,
+        )
+
+    def test_a_3mf_failure_keeps_its_own_code_and_file(self):
+        failure = ThreeMFError(
+            "'project_file.gcode.3mf' was started from the printer's internal storage",
+            threemf.ERROR_INTERNAL_STORAGE,
+            "project_file.gcode.3mf",
+        )
+
+        self.listener.note_error(failure, tracker.ERROR_REPORT_FAILED)
+
+        self.assertEqual(self.listener.last_error_code, threemf.ERROR_INTERNAL_STORAGE)
+        self.assertEqual(self.listener.last_error_subject, "project_file.gcode.3mf")
+        # The English original stays, for the diagnostics.
+        self.assertIn("internal storage", self.listener.last_error)
+
+    def test_any_other_failure_takes_the_code_of_where_it_happened(self):
+        self.listener.note_error(ThreeMFError("x", threemf.ERROR_NOT_FOUND, "a.3mf"), "")
+        self.listener.note_error(RuntimeError("database is locked"), tracker.ERROR_REPORT_FAILED)
+
+        self.assertEqual(self.listener.last_error_code, tracker.ERROR_REPORT_FAILED)
+        # Not the file of the failure before.
+        self.assertIsNone(self.listener.last_error_subject)
+        self.assertEqual(self.listener.last_error, "database is locked")
+
+    def test_a_long_message_is_cut_to_its_column(self):
+        self.listener.note_error(RuntimeError("x" * 2000), tracker.ERROR_START_FAILED)
+
+        self.assertEqual(len(self.listener.last_error), tracker.MAX_ERROR_LENGTH)
 
 
 if __name__ == "__main__":

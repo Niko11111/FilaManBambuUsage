@@ -36,6 +36,7 @@ from bambu_usage.report import (
     progress_of,
     remaining_minutes_of,
     error_code,
+    is_fault,
     total_layers_of,
     tray_tags,
 )
@@ -367,6 +368,21 @@ class ErrorCodeTest(unittest.TestCase):
     def test_nothing_reported_is_no_fault(self):
         self.assertIsNone(error_code({"print": {}}))
         self.assertIsNone(error_code({}))
+
+
+class IsFaultTest(unittest.TestCase):
+    """Which codes mean the print broke, rather than somebody stopped it."""
+
+    def test_a_real_code_is_a_fault(self):
+        self.assertTrue(is_fault(117440512))
+
+    def test_no_code_is_none(self):
+        self.assertFalse(is_fault(None))
+        self.assertFalse(is_fault(0))
+
+    def test_the_code_a_cancel_leaves_is_none(self):
+        # 0300400C, left by a cancel on the X1C's display (print #51).
+        self.assertFalse(is_fault(50348044))
 
 
 class TrayTagsTest(unittest.TestCase):

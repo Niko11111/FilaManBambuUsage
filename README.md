@@ -33,6 +33,14 @@ is already set up in FilaMan.
 - **Keeps a history** with plate previews, cost per print, deviation from the
   slicer's estimate, search and filters, and correction by hand: reassign a
   spool (which moves the booking with it), correct an amount, delete an entry
+- **Fills in a print the printer would not hand the file of**: once it has
+  ended, its usage is added from an earlier print of the same file, or from the
+  3MF exported in Bambu Studio and uploaded on the page. A preview shows the
+  spools it goes to and says where the source may not be the file the printer
+  ran. On an X1C this is what the button on the card after a finished print
+  does when it prints the job again: it takes the file from the printer's
+  internal storage, which the printer does not hand out. The same file started
+  from the SD card's file list is booked by itself
 - **Follows the AMS filament backup**: when the printer carries a print on from
   another tray because a spool ran empty, the filament is split between both
   spools at the point of the change
@@ -48,7 +56,7 @@ is already set up in FilaMan.
 
 ## Status
 
-**Version 1.1.1. It works, and it has booked a real print.**
+**Version 1.2.0. It works, and it has booked a real print.**
 
 ### Proven on hardware
 
@@ -87,8 +95,11 @@ Written down plainly, because it is the second thing worth knowing:
   default), which would cover spools with no Bambu tag. Where FilaMan has an
   assignment ours yields to it, so the two should complement each other, but
   that combination has never been tried.
-- **Local prints**, started from the printer's display or from SD, are not built
-  at all yet.
+- **Local prints**, started from the printer's display, are booked where the
+  printer hands out their file: on an X1C, from the SD card's file list, yes;
+  from the button that prints the last job again, no, and such a print has to
+  be filled in by hand (see above). Other models are untested. Reading the
+  filament order out of the plate gcode instead is not built.
 
 ### One limit of the tag route
 

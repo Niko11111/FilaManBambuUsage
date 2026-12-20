@@ -138,11 +138,14 @@ class SearchTest(unittest.TestCase):
 class MissMessageTest(unittest.IsolatedAsyncioTestCase):
     """What the printer page shows when the file is on none of the paths."""
 
-    async def miss(self, location):
+    async def failure(self, location):
         with mock.patch.object(threemf, "_fetch_over_ftps", return_value=False):
             with self.assertRaises(ThreeMFError) as caught:
                 await download_from_printer("printer.local", "code", location, Path("job.3mf"))
-        return str(caught.exception)
+        return caught.exception
+
+    async def miss(self, location):
+        return str(await self.failure(location))
 
     async def test_a_history_reprint_says_where_the_file_sits(self):
         message = await self.miss(HISTORY_REPRINT)
@@ -153,6 +156,18 @@ class MissMessageTest(unittest.IsolatedAsyncioTestCase):
         message = await self.miss(INTERNAL_DISPATCH)
         self.assertIn("/, /cache/", message)
         self.assertIn("printer.local", message)
+
+    async def test_the_page_gets_a_code_and_the_file_to_say_it_with(self):
+        reprint = await self.failure(HISTORY_REPRINT)
+        missing = await self.failure(INTERNAL_DISPATCH)
+
+        self.assertEqual((reprint.code, reprint.subject), (threemf.ERROR_INTERNAL_STORAGE, "Cube.gcode.3mf"))
+        self.assertEqual((missing.code, missing.subject), (threemf.ERROR_NOT_FOUND, "Cube.gcode.3mf"))
+
+    def test_a_refused_address_has_its_own_code(self):
+        with self.assertRaises(ThreeMFError) as caught:
+            threemf._fetch_over_http("file:///etc/passwd", Path("job.3mf"), 1)
+        self.assertEqual(caught.exception.code, threemf.ERROR_NOT_HTTP)
 
 
 if __name__ == "__main__":

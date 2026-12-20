@@ -77,6 +77,11 @@ EXTERNAL_TRAY_NOW = 255
 # stopped; a code after a fault.
 ERROR_FIELDS = ("print_error", "mc_print_error_code")
 
+# Except this one: 0300400C is what an X1C leaves behind when a person cancels
+# the print, seen on print #51 on 2026-12-19 (50348044, cancelled on the
+# display a minute in). It is a code, but no fault.
+CANCELLED_BY_USER_CODE = 0x0300400C
+
 # An empty tray, and a spool without a readable tag, report this. Looking it up
 # would hang every empty chamber on whichever spool happens to carry it.
 EMPTY_TRAY_UUID = "0" * 32
@@ -270,6 +275,16 @@ def error_code(state: dict) -> int | None:
     return None
 
 
+def is_fault(code: int | None) -> bool:
+    """Whether a print that ended with *code* broke, rather than was stopped.
+
+    No code means nobody reported a fault. The code a cancel leaves behind is
+    not one either, see CANCELLED_BY_USER_CODE; it is still stored with the
+    print, like every other code.
+    """
+    return bool(code) and code != CANCELLED_BY_USER_CODE
+
+
 def tray_tags(state: dict) -> list[TrayTag]:
     """Every tray the printer says holds a spool with a readable tag.
 
@@ -370,11 +385,11 @@ def describe_job(state: dict) -> PrintJob:
         ams_mapping=mapping,
         url=str(url) if url else None,
         remote_path=str(remote_path) if remote_path else None,
-        ams_mapping2=_mapping_targets(section.get(AMS_MAPPING2)),
+        ams_mapping2=mapping_targets(section.get(AMS_MAPPING2)),
     )
 
 
-def _mapping_targets(value: Any) -> list[tuple[int, int] | None]:
+def mapping_targets(value: Any) -> list[tuple[int, int] | None]:
     """ams_mapping2 as (ams_id, slot_id) pairs, keeping each entry's position.
 
     The position is the slicer filament, so an unusable entry becomes None in

@@ -29,6 +29,7 @@ from .models import (
     OPEN_STATUSES,
     SPOOL_FROM_HAND,
     STATUS_END_UNSEEN,
+    STATUS_NO_3MF,
     STATUS_RUNNING,
     STOPPED_STATUSES,
     filament_table,
@@ -391,6 +392,70 @@ async def list_filaments_for(db: AsyncSession, print_ids: list[int]) -> list[Any
     return list(result.all())
 
 
+async def list_earlier_prints(
+    db: AsyncSession, record: Any, limit: int
+) -> list[Any]:
+    """Earlier prints of the same file on the same printer, newest first.
+
+    What a print recorded without its 3MF can be filled in from: printing the
+    same file again from the printer's own history is exactly how such a print
+    comes about. Only prints with an estimate qualify, so another print without
+    its 3MF is never offered. The thumbnail is left out, as in list_prints.
+    """
+    columns = [column for column in prints_table.c if column.name != "thumbnail"]
+    has_estimate = (
+        select(filament_table.c.id)
+        .where(
+            filament_table.c.print_id == prints_table.c.id,
+            filament_table.c.estimated_grams.is_not(None),
+        )
+        .exists()
+    )
+    statement = (
+        select(*columns)
+        .where(
+            prints_table.c.printer_id == record.printer_id,
+            prints_table.c.file_name == record.file_name,
+            prints_table.c.id != record.id,
+            prints_table.c.started_at < record.started_at,
+            has_estimate,
+        )
+        .order_by(prints_table.c.started_at.desc())
+        .limit(limit)
+    )
+    return list((await db.execute(statement)).all())
+
+
+async def fill_print(
+    db: AsyncSession,
+    print_id: int,
+    status: str,
+    metadata: Any,
+) -> bool:
+    """Give a print recorded without its 3MF the numbers of one, and its end.
+
+    Conditional on the print still being without them, so that two tabs filling
+    the same print cannot both add rows: the database lets one through, and
+    this returns whether it was this one. *metadata* is a threemf.PrintMetadata.
+    """
+    result = await db.execute(
+        update(prints_table)
+        .where(prints_table.c.id == print_id, prints_table.c.status == STATUS_NO_3MF)
+        .values(
+            status=status,
+            plate_id=metadata.plate_id,
+            thumbnail=metadata.thumbnail,
+            thumbnail_mime=metadata.thumbnail_mime,
+            layer_shares=json.dumps(metadata.layer_shares) if metadata.layer_shares else None,
+            estimated_seconds=metadata.estimated_seconds,
+            object_count=metadata.object_count,
+            nozzle_diameter=metadata.nozzle_diameter,
+            error=None,
+        )
+    )
+    return result.rowcount == 1
+
+
 async def get_filament(db: AsyncSession, filament_row_id: int) -> Any | None:
     """One filament row by id."""
     result = await db.execute(
@@ -448,6 +513,20 @@ async def set_print_status(
     if printer_error_code is not None:
         values["printer_error_code"] = printer_error_code
 
+    await db.execute(update(prints_table).where(prints_table.c.id == print_id).values(**values))
+
+
+async def record_end(
+    db: AsyncSession, print_id: int, ended_as: str, total_layers: int | None
+) -> None:
+    """Keep how a print ended and how many layers it had, whatever its status.
+
+    Apart from set_print_status on purpose: a print recorded without its 3MF
+    keeps that status when it ends, and only this says how it ended.
+    """
+    values: dict[str, Any] = {"ended_as": ended_as}
+    if total_layers is not None:
+        values["total_layers"] = total_layers
     await db.execute(update(prints_table).where(prints_table.c.id == print_id).values(**values))
 
 
@@ -630,6 +709,8 @@ async def upsert_printer_status(
     remaining_minutes: int | None = None,
     active_slot_index: str | None = None,
     last_error: str | None = None,
+    last_error_code: str | None = None,
+    last_error_subject: str | None = None,
 ) -> None:
     """Write the live state of one listener.
 
@@ -649,6 +730,8 @@ async def upsert_printer_status(
         "remaining_minutes": remaining_minutes,
         "active_slot_index": active_slot_index,
         "last_error": last_error,
+        "last_error_code": last_error_code,
+        "last_error_subject": last_error_subject,
         "updated_at": updated_at,
     }
 

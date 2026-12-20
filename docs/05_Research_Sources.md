@@ -107,6 +107,7 @@ Read as of 2026-08-20, MIT.
 | `PrinterMQTTClient(hostname, access, serial)` sets up implicit TLS, credentials and the subscription to `device/<serial>/report` | `bambulabs_api/mqtt_client.py`, `__init__` and `_on_connect` |
 | `on_message_handler` hands out the **raw** paho message, so no second MQTT library is needed | `bambulabs_api/mqtt_client.py`, `_on_message` |
 | A `pushall` is sent on connect, which is what makes a printer report its full state instead of only the next change | `bambulabs_api/mqtt_client.py`, `_on_connect` |
+| That request on connect is a bundle of `pushall`, `get_version` and `upgrade.get_history`, sent unless `pushall_on_connect=False` (2.6.0 to 2.6.6). Firmware with Authorization Control answers the bundle with HMS_0500-0500-0001-0007; the plugin therefore switches it off and sends a lone `pushall` itself (1.1.3, as the Bambu Lab driver since 2.12.1, FilaMan issue #258) | `bambulabs_api/mqtt_client.py`, `__init__` and `_on_connect` |
 | `download_file()` buffers the whole archive in a `BytesIO` | `bambulabs_api/ftp_client.py` |
 | `connect_and_run` catches every exception, logs it and returns `None`, so a refused connection looks like an empty file | `bambulabs_api/ftp_client.py` |
 | The FTPS socket timeout is left unset, which means block forever | `bambulabs_api/ftp_client.py`, `connect_and_run` |
@@ -148,6 +149,18 @@ the printers only, no code taken.
 | `file:///media/usb0/<name>` was listable and downloadable over FTPS, measured on an H2D | `print_storage.py`, comment on `_LOCAL_FILE_SCHEME` |
 | `brtc://emmc/<name>` is a dispatch to internal storage, and the H2D keeps a copy in `/cache/` | `print_storage.py`, `REASON_INTERNAL_STORAGE`, `_PROBE_DIRECTORIES` |
 | A 3MF is looked for in `/` first, where A1 and P1 uploads land, then `/cache/` | `print_storage.py`, `_PROBE_DIRECTORIES`, `ftp_probe_paths()` |
+
+## 3d. Ideas from HaspelSync
+
+`Rdiger-36/HaspelSync`, read as of 2026-12-20 (commit `ab788c9`), **GPL-3.0**.
+This plugin is MIT, so nothing of its code is taken over: only what it found
+out, reimplemented here.
+
+| Claim | Location there | Here |
+|---|---|---|
+| A print whose sliced file the printer does not serve can be filled in from the file exported in Bambu Studio and uploaded, checked against plate and layer count first, with a second click where it does not fit | `src/gcode.js`, `judgeUploadedSlicedFile`; route `POST /api/print/{printerId}/slicedfile` (`src/routes.js`) | `late_booking.py`, `service.fill_print`, 1.2.0 |
+| The sliced file is looked for up to three times, 30 s apart, because a printer may still be writing it when the job is reported | CHANGELOG, issue #179 | `tracker.FETCH_ATTEMPTS`, 1.2.0 |
+| After a start a P2S keeps reporting the previous job's last `layer_num` for some seconds | `src/mqtt.js`, lines 803-858 | not taken over: not seen on the X1C yet, and `mc_percent` may be just as stale there. Wants a log of a print cancelled in PREPARE first |
 
 ## 3c. Evidence from diagnostics reports and the Bambu Lab driver
 

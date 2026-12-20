@@ -189,12 +189,13 @@ class OverviewTextTest(unittest.TestCase):
         printers = [
             PrinterFacts(printer_id=1, name="X1C", connected=True, tracking_enabled=True),
             PrinterFacts(printer_id=2, name="H2C", connected=False, tracking_enabled=True,
-                         last_error="could not fetch 'Cube.3mf'"),
+                         last_error="could not fetch 'Cube.3mf'",
+                         last_error_code="printerFetchFailed"),
         ]
         text = format_overview(VERSIONS, printers, [a_print()], NOW)
         self.assertIn("Printer X1C (id 1)\n  connected, tracking on\n  AMS units    0 (info", text)
         self.assertIn("Printer H2C (id 2)\n  not connected, tracking on\n  AMS units    unknown", text)
-        self.assertIn("  Last error   could not fetch 'Cube.3mf'", text)
+        self.assertIn("  Last error   could not fetch 'Cube.3mf' [printerFetchFailed]", text)
         self.assertIn('Last 1 print starts\n  #42 "Cube" on X1C (id 1)', text)
 
     def test_without_prints_it_says_so(self):
