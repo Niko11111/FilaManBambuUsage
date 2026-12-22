@@ -146,6 +146,7 @@ the printers only, no code taken.
 |---|---|
 | `file:///userdata/model/history/<name>` is a print started again from the printer's history or the app, and port 990 does not serve `/userdata` | `backend/app/services/print_storage.py`, `_INTERNAL_FILE_PREFIXES` and `REASON_INTERNAL_HISTORY` |
 | A touchscreen start announces itself with an unsolicited `project_file` on the report topic carrying that URL | `backend/app/services/bambu_mqtt.py`, `_capture_report_project_file()` |
+| The print's URL and captured mapping belong to the running print and are cleared when it ends; 18 % of the print starts in one bundle of reports had no dispatch on the request topic (touchscreen reprints, restart recovery) | `bambu_mqtt.py`, comment on `current_project_url` and the end of a print clearing `_captured_ams_mapping` |
 | `file:///media/usb0/<name>` was listable and downloadable over FTPS, measured on an H2D | `print_storage.py`, comment on `_LOCAL_FILE_SCHEME` |
 | `brtc://emmc/<name>` is a dispatch to internal storage, and the H2D keeps a copy in `/cache/` | `print_storage.py`, `REASON_INTERNAL_STORAGE`, `_PROBE_DIRECTORIES` |
 | A 3MF is looked for in `/` first, where A1 and P1 uploads land, then `/cache/` | `print_storage.py`, `_PROBE_DIRECTORIES`, `ftp_probe_paths()` |

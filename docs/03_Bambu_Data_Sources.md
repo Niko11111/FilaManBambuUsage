@@ -197,6 +197,24 @@ Everything that is not `http` or `https` is looked for over FTPS by its file
 name, in `/` and then `/cache/`. A `/userdata/` miss carries its own message,
 because it is a limit of the printer and no network fault to chase.
 
+**The announcement can be missing.** `url`, `ams_mapping` and `ams_mapping2`
+come with the `project_file` message shortly before the job starts, and no
+later report repeats them. On 2026-12-21 a user's X1C started print #17 from
+Bambu Studio and that message never reached the plugin; the merged state still
+held the link and the slots of print #16 from the day before, so #17 was
+recorded with #16's expired link (HTTP 403) and slot 0-2, while the printer
+drew from 0-1. Bambuddy counted 18 % of print starts without a dispatch seen
+(`05_Research_Sources.md`). From 1.2.1 the three fields are forgotten when the
+printer leaves a print, by FINISH, FAILED or straight to IDLE after being
+switched off (`report.left_a_job`, `report.forget_job`); the first report a
+listener sees forgets only what it carries itself, because a `project_file`
+merged before it belongs to the job about to start. A job without its own announcement starts
+with no link and no slots and is recorded as `no_3mf`, to be filled in with the
+spool chosen by hand. A `gcode_file` that only names the G-code inside the 3MF
+(`/data/Metadata/plate_1.gcode`) is no file to fetch either
+(`report.file_to_fetch`), and the printer line says so (`noFile`). Two jobs
+back to back without an end in between are not covered.
+
 **Local prints.** `print_type == "local"` and `gcode_state` moving from
 `PREPARE` to `RUNNING`. The 3MF is named in `gcode_file` and has to be fetched
 over FTPS. **There is no `ams_mapping`.**

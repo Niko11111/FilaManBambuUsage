@@ -33,7 +33,8 @@
       "badName": "Der Drucker hat für diesen Druck keinen gültigen Dateinamen gemeldet.",
       "reportFailed": "Eine Meldung des Druckers ließ sich nicht verarbeiten. Einzelheiten unter Hilfe und Diagnose.",
       "assignmentFailed": "Die Spulenzuordnung ließ sich nicht prüfen. Einzelheiten unter Hilfe und Diagnose.",
-      "startFailed": "Die Verbindung zum Drucker ließ sich nicht aufbauen. Einzelheiten unter Hilfe und Diagnose."
+      "startFailed": "Die Verbindung zum Drucker ließ sich nicht aufbauen. Einzelheiten unter Hilfe und Diagnose.",
+      "noFile": "Für „{file}“ hat der Drucker keine Datei genannt. Trag den Verbrauch mit „Verbrauch nachtragen“ nach und wähle die Spule von Hand."
     }
   },
   "history": {
