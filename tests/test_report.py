@@ -36,7 +36,10 @@ from bambu_usage.report import (
     progress_of,
     remaining_minutes_of,
     error_code,
+    file_to_fetch,
+    forget_job,
     is_fault,
+    left_a_job,
     total_layers_of,
     tray_tags,
 )
@@ -260,6 +263,95 @@ class DescribeJobTest(unittest.TestCase):
         for value in ("0", 0):
             with self.subTest(value=value):
                 self.assertIsNone(describe_job(report(subtask_id=value)).subtask_id)
+
+
+class ForgetJobTest(unittest.TestCase):
+    """What a print that ended leaves behind for the next one."""
+
+    def setUp(self):
+        # Print #16 of a user's X1C, 2026-12-20: sent from Bambu Studio.
+        self.finished = merge_report({}, report(
+            gcode_state=STATE_FINISH,
+            subtask_id="16",
+            url="https://or-cloud-upload-prod.example.invalid/models/16/plate_1.3mf",
+            ams_mapping=[2, -1, -1, -1],
+            ams_mapping2=[{"ams_id": 0, "slot_id": 2}],
+            gcode_file="/data/Metadata/plate_1.gcode",
+        ))
+
+    def test_the_next_job_without_its_own_message_inherits_nothing(self):
+        # Print #17 the day after: no project_file arrived, only its state.
+        state = merge_report(forget_job(self.finished), report(
+            gcode_state=STATE_RUNNING, subtask_id="17", subtask_name="LED-Lamp-Boden"
+        ))
+
+        job = describe_job(state)
+        self.assertIsNone(job.url)
+        self.assertEqual(job.ams_mapping, [])
+        self.assertEqual(job.ams_mapping2, [])
+        self.assertEqual(job.file_name, "LED-Lamp-Boden")
+
+    def test_the_next_jobs_own_message_is_read_as_before(self):
+        announced = merge_report(forget_job(self.finished), report(
+            command="project_file", url="https://example.invalid/17.3mf", ams_mapping=[1]
+        ))
+        job = describe_job(merge_report(announced, report(gcode_state=STATE_RUNNING, subtask_id="17")))
+
+        self.assertEqual(job.url, "https://example.invalid/17.3mf")
+        self.assertEqual(job.ams_mapping, [1])
+
+    def test_the_rest_of_the_state_stays(self):
+        kept = forget_job(self.finished)["print"]
+
+        self.assertEqual(kept["gcode_state"], STATE_FINISH)
+        self.assertEqual(kept["gcode_file"], "/data/Metadata/plate_1.gcode")
+        self.assertEqual(self.finished["print"]["ams_mapping"], [2, -1, -1, -1])
+
+    def test_a_state_without_a_print_section_is_left_alone(self):
+        self.assertEqual(forget_job({"info": {}}), {"info": {}})
+
+    def test_only_what_one_report_carried_can_be_forgotten(self):
+        # The first report a listener sees: an announcement came just before.
+        announced = merge_report({}, report(command="project_file", url="https://example.invalid/17.3mf"))
+        unseen_end = report(gcode_state=STATE_FINISH, ams_mapping=[2])
+        state = forget_job(merge_report(announced, unseen_end), carried_by=unseen_end)
+
+        self.assertEqual(state["print"]["url"], "https://example.invalid/17.3mf")
+        self.assertNotIn("ams_mapping", state["print"])
+
+
+class LeftAJobTest(unittest.TestCase):
+    def test_any_way_out_of_a_print_counts(self):
+        for before in (STATE_PREPARE, STATE_RUNNING, STATE_PAUSE):
+            for after in (STATE_FINISH, STATE_FAILED, STATE_IDLE):
+                with self.subTest(before=before, after=after):
+                    self.assertTrue(left_a_job(report(gcode_state=before), report(gcode_state=after)))
+
+    def test_staying_in_a_print_or_out_of_one_does_not(self):
+        self.assertFalse(left_a_job(report(gcode_state=STATE_RUNNING), report(gcode_state=STATE_PAUSE)))
+        self.assertFalse(left_a_job(report(gcode_state=STATE_FINISH), report(gcode_state=STATE_IDLE)))
+        self.assertFalse(left_a_job({}, report(gcode_state=STATE_FINISH)))
+
+
+class FileToFetchTest(unittest.TestCase):
+    def job(self, **fields):
+        return describe_job(report(**fields))
+
+    def test_the_url_wins(self):
+        self.assertEqual(
+            file_to_fetch(self.job(url="ftp:///a.3mf", gcode_file="/sdcard/b.3mf")), "ftp:///a.3mf"
+        )
+
+    def test_a_file_on_the_printer_is_the_fallback(self):
+        self.assertEqual(file_to_fetch(self.job(gcode_file="/sdcard/b.gcode.3mf")), "/sdcard/b.gcode.3mf")
+
+    def test_the_gcode_inside_the_archive_is_no_file(self):
+        for path in ("/data/Metadata/plate_1.gcode", "Metadata/plate_12.gcode"):
+            with self.subTest(path=path):
+                self.assertIsNone(file_to_fetch(self.job(gcode_file=path)))
+
+    def test_nothing_named_is_nothing(self):
+        self.assertIsNone(file_to_fetch(self.job()))
 
 
 class ProgressTest(unittest.TestCase):

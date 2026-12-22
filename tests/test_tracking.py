@@ -114,6 +114,7 @@ class TrackingTest(unittest.IsolatedAsyncioTestCase):
         self.owner.sessions = self.sessions
         self.owner.loop = asyncio.get_running_loop()
         self.consumptions = []
+        self.fetched = []
 
         printer = filaman.BambuPrinter(PRINTER_ID, "X1C", "printer.local", "serial", "code")
         for patch in (
@@ -141,6 +142,7 @@ class TrackingTest(unittest.IsolatedAsyncioTestCase):
         self.consumptions.append((spool.id, grams))
 
     async def fetch_3mf(self, job):
+        self.fetched.append(job)
         return PrintMetadata(filaments=[
             FilamentInfo(filament_id=1, material="PLA", used_g=10),
             FilamentInfo(filament_id=2, material="PLA", used_g=20),
@@ -605,6 +607,82 @@ class TrackingTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(prints[0].status, models.STATUS_FINISHED)
         self.assertEqual(self.consumptions, GRAMS_BY_SPOOL)
 
+    async def raw(self, **fields):
+        """Feed a report as it is, without the fields self.report adds."""
+        await self.owner.listeners[PRINTER_ID].handle_message({"print": fields})
+
+    async def test_a_job_whose_announcement_never_came_takes_nothing_from_the_last(self):
+        # Prints #16 and #17 of a user's X1C, 2026-12-20/21: #17 came from Bambu
+        # Studio, but its project_file never reached the plugin. It was recorded
+        # with #16's expired link and #16's slot 0-2, and printed from 0-1.
+        await supervisor.refresh_printers()
+        await self.report("IDLE")
+        await self.report(
+            "RUNNING",
+            url="https://cdn.example.invalid/16.3mf",
+            ams_mapping2=[{"ams_id": 0, "slot_id": 2}],
+        )
+        await self.report("FINISH")
+
+        await self.raw(gcode_state="RUNNING", subtask_id="17", subtask_name="LED-Lamp-Boden")
+
+        job = self.fetched[-1]
+        self.assertEqual(job.file_name, "LED-Lamp-Boden")
+        self.assertIsNone(job.url)
+        self.assertEqual(job.ams_mapping, [])
+        self.assertEqual(job.ams_mapping2, [])
+
+    async def test_every_way_out_of_a_print_forgets_its_job(self):
+        # FAILED, and a printer switched off mid-print that comes back IDLE.
+        for way_out in ("FAILED", "IDLE"):
+            with self.subTest(way_out=way_out):
+                await self.start_print()
+                await self.report(way_out, url="https://cdn.example.invalid/old.3mf")
+                listener = self.owner.listeners[PRINTER_ID]
+
+                self.assertNotIn("url", listener.state["print"])
+                self.assertNotIn("ams_mapping", listener.state["print"])
+
+    async def test_an_announcement_just_before_an_unseen_end_is_kept(self):
+        # A listener that has only just connected gets the next job's
+        # announcement, then a first report that still shows the last end.
+        await supervisor.refresh_printers()
+        await self.raw(command="project_file", url="https://cdn.example.invalid/2.3mf", ams_mapping=[1])
+        await self.raw(gcode_state="FINISH", subtask_id="job-1")
+        await self.raw(gcode_state="PREPARE", subtask_id="job-2")
+
+        self.assertEqual(self.fetched[-1].url, "https://cdn.example.invalid/2.3mf")
+        self.assertEqual(self.fetched[-1].ams_mapping, [1])
+
+    async def test_an_announcement_between_two_prints_belongs_to_the_next(self):
+        await self.start_print()
+        await self.report("FINISH")
+
+        await self.raw(command="project_file", url="https://cdn.example.invalid/2.3mf", ams_mapping=[1])
+        await self.raw(gcode_state="RUNNING", subtask_id="job-2")
+
+        self.assertEqual(self.fetched[-1].url, "https://cdn.example.invalid/2.3mf")
+        self.assertEqual(self.fetched[-1].ams_mapping, [1])
+
+    async def test_a_start_waiting_its_turn_keeps_what_it_was_announced_with(self):
+        # The end arrives while the start still waits for the lock, and strips
+        # the state of the job's link. The start reads what it was sent with.
+        await supervisor.refresh_printers()
+        await self.report("IDLE")
+        listener = self.owner.listeners[PRINTER_ID]
+
+        async with listener.acting:
+            start = asyncio.create_task(
+                self.report("RUNNING", url="https://cdn.example.invalid/1.3mf")
+            )
+            end = asyncio.create_task(self.report("FINISH"))
+            await asyncio.sleep(0)
+        await asyncio.gather(start, end)
+
+        self.assertEqual(self.fetched[-1].url, "https://cdn.example.invalid/1.3mf")
+        self.assertEqual(self.fetched[-1].ams_mapping, [0, 1])
+        self.assertEqual(self.consumptions, GRAMS_BY_SPOOL)
+
     async def test_an_unseen_end_of_a_job_never_recorded_is_ignored(self):
         await supervisor.refresh_printers()
         await self.report("FINISH", subtask_id="somebody-elses")
@@ -696,6 +774,66 @@ class FetchRetryTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ThreeMFError):
             await self.listener._download("file:///userdata/project_file.gcode.3mf", Path("x"))
         self.assertEqual(self.attempts, 1)
+
+
+class FetchOutcomeTest(unittest.IsolatedAsyncioTestCase):
+    """What the printer line says after a fetch, and when there is none."""
+
+    async def asyncSetUp(self):
+        self.listener = PrinterListener(
+            printer_id=PRINTER_ID,
+            printer_name="X1C",
+            host="printer.local",
+            serial="serial",
+            access_code="code",
+            sessions=None,
+            loop=asyncio.get_running_loop(),
+        )
+        self.downloads = []
+
+        async def download(host, access_code, location, destination):
+            self.downloads.append(location)
+
+        for patch in (
+            mock.patch("bambu_usage.threemf.download", side_effect=download),
+            mock.patch("bambu_usage.threemf.parse", return_value=PrintMetadata()),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def job(self, **fields):
+        from bambu_usage.report import describe_job
+
+        return describe_job({"print": {"subtask_name": "LED-Lamp-Boden", **fields}})
+
+    async def test_a_job_naming_only_the_gcode_inside_its_3mf_fetches_nothing(self):
+        metadata, status = await self.listener._fetch_3mf(
+            self.job(gcode_file="/data/Metadata/plate_1.gcode")
+        )
+
+        self.assertEqual(self.downloads, [])
+        self.assertEqual(status, "no_3mf")
+        self.assertEqual(metadata.filaments, [])
+        self.assertEqual(self.listener.last_error_code, tracker.ERROR_NO_FILE)
+        self.assertEqual(self.listener.last_error_subject, "LED-Lamp-Boden")
+
+    async def test_a_3mf_fetched_clears_the_failed_fetch_before_it(self):
+        self.listener.note_error(
+            ThreeMFError("HTTP Error 403", threemf.ERROR_DOWNLOAD_FAILED), ""
+        )
+
+        _, status = await self.listener._fetch_3mf(self.job(url="https://cdn.example.invalid/19.3mf"))
+
+        self.assertIsNone(status)
+        self.assertIsNone(self.listener.last_error)
+        self.assertIsNone(self.listener.last_error_code)
+
+    async def test_a_3mf_fetched_leaves_a_failure_of_the_listener_standing(self):
+        self.listener.note_error(RuntimeError("database is locked"), tracker.ERROR_REPORT_FAILED)
+
+        await self.listener._fetch_3mf(self.job(url="https://cdn.example.invalid/19.3mf"))
+
+        self.assertEqual(self.listener.last_error_code, tracker.ERROR_REPORT_FAILED)
 
 
 class NoteErrorTest(unittest.TestCase):

@@ -14,6 +14,7 @@ tools/check_architecture.py.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -82,6 +83,17 @@ ERROR_FIELDS = ("print_error", "mc_print_error_code")
 # display a minute in). It is a code, but no fault.
 CANCELLED_BY_USER_CODE = 0x0300400C
 
+# What a job says about itself in the project_file message that announces it
+# shortly before it starts, and that no later report repeats. A merged state
+# would hand these to the next job whose own message never arrived: print #17
+# of a user's X1C on 2026-12-21 came from Bambu Studio without one, and took
+# the download link and the slots of the print the day before.
+JOB_FIELDS = ("url", AMS_MAPPING, AMS_MAPPING2)
+
+# gcode_file of a cloud or network print: the plate's G-code inside the 3MF,
+# such as /data/Metadata/plate_1.gcode, not a file the printer could hand out.
+ARCHIVE_GCODE_PATTERN = re.compile(r"(^|/)Metadata/plate_\d+\.gcode$")
+
 # An empty tray, and a spool without a readable tag, report this. Looking it up
 # would hang every empty chamber on whichever spool happens to carry it.
 EMPTY_TRAY_UUID = "0" * 32
@@ -149,6 +161,56 @@ def merge_report(previous: dict, update: dict) -> dict:
 
     _drop_stale_mapping2(merged, update)
     return merged
+
+
+def forget_job(state: dict, carried_by: dict | None = None) -> dict:
+    """*state* without what the job that just ended said about itself.
+
+    Called when a print ends, because the next job's project_file comes after
+    that and is the only thing that may fill these in again. A job whose own
+    message never arrives then starts with no link and no slots, and is
+    recorded without its 3MF, instead of with the 3MF and the slots of another
+    print. See JOB_FIELDS.
+
+    With *carried_by*, only the job fields that report itself carried are
+    forgotten: whatever else the state holds came in a separate message.
+    """
+    section = state.get(PRINT_SECTION)
+    if not isinstance(section, dict):
+        return state
+    dropped: tuple[str, ...] = JOB_FIELDS
+    if carried_by is not None:
+        carried = carried_by.get(PRINT_SECTION)
+        carried = carried if isinstance(carried, dict) else {}
+        dropped = tuple(name for name in JOB_FIELDS if name in carried)
+    kept = {key: value for key, value in section.items() if key not in dropped}
+    return {**state, PRINT_SECTION: kept}
+
+
+def left_a_job(previous: dict, current: dict) -> bool:
+    """Whether the printer went from a print under way to anything else.
+
+    Wider than an end: a printer switched off mid-print, or one that drops
+    from RUNNING to IDLE, ends a job without FINISH or FAILED. A printer
+    accepts the next job's project_file only once it is no longer active, so
+    nothing of the next job is in the state yet.
+    """
+    return gcode_state_of(previous) in ACTIVE_STATES and gcode_state_of(current) not in ACTIVE_STATES
+
+
+def file_to_fetch(job: PrintJob) -> str | None:
+    """Where the 3MF of *job* is, or None where the printer named none.
+
+    print.url wins where both are reported, as it always has; whether it is a
+    cloud download or a file on the printer is threemf's call. gcode_file is
+    the fallback for a print started from a file on the printer, and no
+    fallback where it only names the G-code inside the archive.
+    """
+    if job.url:
+        return job.url
+    if job.remote_path and not ARCHIVE_GCODE_PATTERN.search(job.remote_path):
+        return job.remote_path
+    return None
 
 
 def _drop_stale_mapping2(merged: dict, update: dict) -> None:

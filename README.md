@@ -56,7 +56,7 @@ is already set up in FilaMan.
 
 ## Status
 
-**Version 1.2.0. It works, and it has booked a real print.**
+**Version 1.2.1. It works, and it has booked a real print.**
 
 ### Proven on hardware
 

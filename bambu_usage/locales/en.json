@@ -33,7 +33,8 @@
       "badName": "The printer reported no valid file name for this print.",
       "reportFailed": "A report from the printer could not be handled. Details under Help and diagnostics.",
       "assignmentFailed": "The spool assignment could not be checked. Details under Help and diagnostics.",
-      "startFailed": "The connection to the printer could not be set up. Details under Help and diagnostics."
+      "startFailed": "The connection to the printer could not be set up. Details under Help and diagnostics.",
+      "noFile": "The printer named no file for “{file}”. Add its usage with “Add usage” and choose the spool by hand."
     }
   },
   "history": {

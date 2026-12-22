@@ -52,6 +52,9 @@ from .report import (
     describe_job,
     error_code,
     detect_transition,
+    file_to_fetch,
+    forget_job,
+    left_a_job,
     gcode_state_of,
     is_fault,
     layer_of,
@@ -88,6 +91,12 @@ MAX_ERROR_SUBJECT_LENGTH = 255
 ERROR_REPORT_FAILED = "reportFailed"
 ERROR_ASSIGNMENT_FAILED = "assignmentFailed"
 ERROR_START_FAILED = "startFailed"
+# A print the printer named no file for: its project_file never arrived.
+ERROR_NO_FILE = "noFile"
+
+# The failures of the listener itself rather than of one print's file. A 3MF
+# fetched afterwards says nothing about them, so it leaves them standing.
+LISTENER_ERRORS = frozenset({ERROR_REPORT_FAILED, ERROR_ASSIGNMENT_FAILED, ERROR_START_FAILED})
 
 # How often the slot assignment of a running print is compared against what was
 # recorded at its start. A spool that runs empty is swapped in minutes, not in
@@ -239,22 +248,30 @@ class PrinterListener:
 
         asyncio.run_coroutine_threadsafe(self.handle_message(payload), self.loop)
 
-    def note_error(self, exc: BaseException, code: str) -> None:
+    def note_error(self, exc: BaseException, code: str, subject: str | None = None) -> None:
         """Keep *exc* as the last error: in English for whoever reads the
         diagnostics, as *code* for the page, which says it in its own language.
 
-        A ThreeMFError carries its own code and the file it is about.
+        A ThreeMFError carries its own code and the file it is about; any other
+        failure takes *code* and *subject*.
         """
         from . import threemf
 
         self.last_error = str(exc)[:MAX_ERROR_LENGTH]
         if isinstance(exc, threemf.ThreeMFError):
-            self.last_error_code = exc.code
-            subject = exc.subject
-            self.last_error_subject = subject[:MAX_ERROR_SUBJECT_LENGTH] if subject else None
-        else:
-            self.last_error_code = code
-            self.last_error_subject = None
+            code, subject = exc.code, exc.subject
+        self.last_error_code = code
+        self.last_error_subject = subject[:MAX_ERROR_SUBJECT_LENGTH] if subject else None
+
+    def _forget_file_error(self) -> None:
+        """Clear a failed fetch from the printer line once a later one worked.
+
+        It stood there until the next reconnect, so a print booked normally
+        today still showed yesterday's failure. LISTENER_ERRORS stay.
+        """
+        if self.last_error_code in LISTENER_ERRORS:
+            return
+        self.last_error = self.last_error_code = self.last_error_subject = None
 
     def _on_connect(self, printer_client: Any, mqtt_client: Any, *details: Any) -> None:
         """Runs in paho's thread when the printer answered a connection attempt.
@@ -311,17 +328,38 @@ class PrinterListener:
 
         merged = merge_report(self.state, payload)
         transition = detect_transition(self.state, merged)
+        # Here, at merge time, and not once the end is handled: the next job's
+        # project_file may arrive while that still runs.
+        if left_a_job(self.state, merged):
+            merged = forget_job(merged)
+        elif transition is not None and transition.kind == TRANSITION_ENDED_UNSEEN:
+            # The first state this listener sees. A project_file it got just
+            # before belongs to the job about to start, so only what this
+            # report itself says about a job is dropped.
+            merged = forget_job(merged, carried_by=payload)
         self.state = merged
 
         # Merging stays outside the lock, so the state always follows the order
         # the reports arrived in. Acting on them waits its turn, in that order.
         async with self.acting:
-            await self._act_on(transition, joined_mid_print=joined_mid_print, moment=moment)
+            await self._act_on(
+                transition, joined_mid_print=joined_mid_print, moment=moment, reported=merged
+            )
 
     async def _act_on(
-        self, transition: Transition | None, *, joined_mid_print: bool, moment: datetime
+        self,
+        transition: Transition | None,
+        *,
+        joined_mid_print: bool,
+        moment: datetime,
+        reported: dict,
     ) -> None:
-        """Do what one report calls for. Catches everything, see handle_message."""
+        """Do what one report calls for. Catches everything, see handle_message.
+
+        *reported* is the state as of this report. A start reads its job from
+        it, not from self.state, which an end merged while the start waited
+        for the lock has already stripped of the job's link and slots.
+        """
         if transition is None:
             try:
                 await self._watch_assignments(moment)
@@ -333,7 +371,7 @@ class PrinterListener:
 
         try:
             if transition.kind == TRANSITION_STARTED:
-                await self._begin_print(joined_mid_print=joined_mid_print, at=moment)
+                await self._begin_print(joined_mid_print, at=moment, reported=reported)
             elif transition.kind == TRANSITION_ENDED_UNSEEN:
                 await self._end_unseen_print(transition.gcode_state, at=moment)
             else:
@@ -344,12 +382,12 @@ class PrinterListener:
             with contextlib.suppress(Exception):
                 await self.publish_status()
 
-    async def _begin_print(self, joined_mid_print: bool, at: datetime) -> None:
+    async def _begin_print(self, joined_mid_print: bool, at: datetime, reported: dict) -> None:
         """Record a print that is starting, with whatever the 3MF gives us."""
         from . import service, settings
         from .models import STATUS_INCOMPLETE
 
-        job = describe_job(self.state)
+        job = describe_job(reported)
 
         async with self.sessions() as db:
             config = await settings.load_settings(db, self.printer_id)
@@ -381,7 +419,7 @@ class PrinterListener:
                 started_at=at,
                 status=status,
                 tray_tags=self._tray_tags(),
-                start_report=self._start_report(),
+                start_report=self._start_report(reported),
             )
 
         self.current_print_id = print_id
@@ -398,7 +436,7 @@ class PrinterListener:
         )
         await self.publish_status()
 
-    def _start_report(self) -> dict[str, Any] | None:
+    def _start_report(self, reported: dict) -> dict[str, Any] | None:
         """What of the starting report is kept for the diagnostics text.
 
         Broad on purpose: the report is only ever read back for a question, so
@@ -409,7 +447,7 @@ class PrinterListener:
         from . import diagnostics
 
         try:
-            return diagnostics.snapshot_of(self.state)
+            return diagnostics.snapshot_of(reported)
         except Exception:
             logger.exception("printer %s: keeping the start report failed", self.printer_id)
             return None
@@ -507,13 +545,11 @@ class PrinterListener:
         from . import threemf
         from .models import STATUS_NO_3MF
 
-        # print.url wins where both are reported, as it always has. Whether it is
-        # a cloud download or a file on the printer is threemf's call.
-        location = job.url or job.remote_path
+        location = file_to_fetch(job)
         if not location:
-            logger.warning(
-                "printer %s: print %s names no 3MF at all", self.printer_id, job.file_name
-            )
+            message = f"the printer named no 3MF for '{job.file_name}'"
+            logger.warning("printer %s: %s", self.printer_id, message)
+            self.note_error(RuntimeError(message), ERROR_NO_FILE, job.file_name)
             return threemf.PrintMetadata(), STATUS_NO_3MF
 
         with tempfile.TemporaryDirectory() as directory:
@@ -521,7 +557,9 @@ class PrinterListener:
 
             try:
                 await self._download(location, destination)
-                return threemf.parse(destination), None
+                metadata = threemf.parse(destination)
+                self._forget_file_error()
+                return metadata, None
 
             except threemf.ThreeMFError as exc:
                 logger.warning("printer %s: %s", self.printer_id, exc)
